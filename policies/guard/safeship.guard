@@ -1,0 +1,44 @@
+# cfn-guard rules for the synthesized CDK templates (make iac).
+# Tests: policies/guard/safeship_tests.yaml
+
+let buckets = Resources.*[ Type == 'AWS::S3::Bucket' ]
+
+rule s3_buckets_encrypted when %buckets !empty {
+    %buckets.Properties.BucketEncryption.ServerSideEncryptionConfiguration[*].ServerSideEncryptionByDefault.SSEAlgorithm IN ['aws:kms', 'aws:kms:dsse', 'AES256']
+    <<S3 buckets must have default encryption>>
+}
+
+rule s3_buckets_not_public when %buckets !empty {
+    %buckets.Properties.PublicAccessBlockConfiguration {
+        BlockPublicAcls == true
+        BlockPublicPolicy == true
+        IgnorePublicAcls == true
+        RestrictPublicBuckets == true
+        <<S3 buckets must block all public access>>
+    }
+}
+
+let policy_statements = Resources.*[ Type IN ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'] ].Properties.PolicyDocument.Statement[ Effect == 'Allow' ]
+let role_statements = Resources.*[ Type == 'AWS::IAM::Role' ].Properties.Policies[*].PolicyDocument.Statement[ Effect == 'Allow' ]
+
+rule iam_no_wildcard_actions_in_policies when %policy_statements !empty {
+    %policy_statements.Action[*] != '*'
+    <<IAM policies must not allow every action ("*")>>
+}
+
+rule iam_no_wildcard_actions_in_roles when %role_statements !empty {
+    %role_statements.Action[*] != '*'
+    <<IAM role inline policies must not allow every action ("*")>>
+}
+
+let repositories = Resources.*[ Type == 'AWS::ECR::Repository' ]
+
+rule ecr_tags_immutable when %repositories !empty {
+    %repositories.Properties.ImageTagMutability == 'IMMUTABLE'
+    <<ECR image tags must be immutable>>
+}
+
+rule ecr_kms_encrypted when %repositories !empty {
+    %repositories.Properties.EncryptionConfiguration.EncryptionType == 'KMS'
+    <<ECR repositories must be encrypted with a KMS key>>
+}

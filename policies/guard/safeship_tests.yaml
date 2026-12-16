@@ -1,0 +1,90 @@
+# cfn-guard test cases: cfn-guard test -r safeship.guard -t safeship_tests.yaml
+- name: good resources pass
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        Properties:
+          BucketEncryption:
+            ServerSideEncryptionConfiguration:
+              - ServerSideEncryptionByDefault: {SSEAlgorithm: aws:kms}
+          PublicAccessBlockConfiguration:
+            {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      Policy:
+        Type: AWS::IAM::Policy
+        Properties:
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: s3:GetObject, Resource: "*"}
+              - {Effect: Allow, Action: [kms:Decrypt, "kms:*"], Resource: "*"}
+              - {Effect: Deny, Action: "*", Resource: "*"}
+      Repo:
+        Type: AWS::ECR::Repository
+        Properties:
+          ImageTagMutability: IMMUTABLE
+          EncryptionConfiguration: {EncryptionType: KMS}
+  expectations:
+    rules:
+      s3_buckets_encrypted: PASS
+      s3_buckets_not_public: PASS
+      iam_no_wildcard_actions_in_policies: PASS
+      iam_no_wildcard_actions_in_roles: SKIP
+      ecr_tags_immutable: PASS
+      ecr_kms_encrypted: PASS
+
+- name: unencrypted public bucket fails
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        Properties:
+          PublicAccessBlockConfiguration: {BlockPublicAcls: false, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+  expectations:
+    rules:
+      s3_buckets_encrypted: FAIL
+      s3_buckets_not_public: FAIL
+      iam_no_wildcard_actions_in_policies: SKIP
+      iam_no_wildcard_actions_in_roles: SKIP
+      ecr_tags_immutable: SKIP
+      ecr_kms_encrypted: SKIP
+
+- name: wildcard action fails, as a string or in a list
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::Policy
+        Properties:
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: "*", Resource: "*"}
+      Role:
+        Type: AWS::IAM::Role
+        Properties:
+          Policies:
+            - PolicyDocument:
+                Statement:
+                  - {Effect: Allow, Action: [s3:GetObject, "*"], Resource: "*"}
+  expectations:
+    rules:
+      s3_buckets_encrypted: SKIP
+      s3_buckets_not_public: SKIP
+      iam_no_wildcard_actions_in_policies: FAIL
+      iam_no_wildcard_actions_in_roles: FAIL
+      ecr_tags_immutable: SKIP
+      ecr_kms_encrypted: SKIP
+
+- name: mutable unencrypted repository fails
+  input:
+    Resources:
+      Repo:
+        Type: AWS::ECR::Repository
+        Properties:
+          ImageTagMutability: MUTABLE
+  expectations:
+    rules:
+      s3_buckets_encrypted: SKIP
+      s3_buckets_not_public: SKIP
+      iam_no_wildcard_actions_in_policies: SKIP
+      iam_no_wildcard_actions_in_roles: SKIP
+      ecr_tags_immutable: FAIL
+      ecr_kms_encrypted: FAIL

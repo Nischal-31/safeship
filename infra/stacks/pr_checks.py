@@ -1,9 +1,10 @@
 from aws_cdk import Duration, RemovalPolicy, Stack
 from aws_cdk import aws_codeartifact as codeartifact
 from aws_cdk import aws_codebuild as codebuild
-from aws_cdk import aws_iam as iam
 from aws_cdk import aws_logs as logs
 from constructs import Construct
+
+from stacks.common import CodeArtifactRepo, codeartifact_env, read_codeartifact, use_github_connection
 
 
 class PrChecksStack(Stack):
@@ -34,6 +35,7 @@ class PrChecksStack(Stack):
             self, "Pypi", domain_name=domain.attr_name, repository_name="pypi",
             upstreams=[store.attr_name],
         )
+        self.codeartifact = CodeArtifactRepo(domain.attr_name, domain.attr_arn, pypi.attr_name, pypi.attr_arn)
 
         project = codebuild.Project(
             self, "PrChecks",
@@ -60,11 +62,7 @@ class PrChecksStack(Stack):
                     "aws/codebuild/amazonlinux-x86_64-standard:5.0"
                 ),
                 compute_type=codebuild.ComputeType.SMALL,
-                environment_variables={
-                    "CODEARTIFACT_DOMAIN": codebuild.BuildEnvironmentVariable(value=domain.attr_name),
-                    "CODEARTIFACT_OWNER": codebuild.BuildEnvironmentVariable(value=self.account),
-                    "CODEARTIFACT_REPO": codebuild.BuildEnvironmentVariable(value=pypi.attr_name),
-                },
+                environment_variables=codeartifact_env(self.codeartifact, self.account),
             ),
             timeout=Duration.minutes(20),
             logging=codebuild.LoggingOptions(
@@ -76,26 +74,5 @@ class PrChecksStack(Stack):
                 )
             ),
         )
-        # Authenticate to GitHub through the CodeConnections GitHub App instead of a stored token.
-        project.node.default_child.add_property_override(
-            "Source.Auth", {"Type": "CODECONNECTIONS", "Resource": connection_arn}
-        )
-        # CodeBuild checks this permission when it creates the project, so it must exist first.
-        use_connection = iam.Policy(self, "UseConnection", roles=[project.role], statements=[
-            iam.PolicyStatement(
-                actions=["codeconnections:UseConnection", "codeconnections:GetConnectionToken", "codeconnections:GetConnection"],
-                resources=[connection_arn],
-            )
-        ])
-        project.node.default_child.add_dependency(use_connection.node.default_child)
-        project.add_to_role_policy(iam.PolicyStatement(
-            actions=["codeartifact:GetAuthorizationToken"], resources=[domain.attr_arn],
-        ))
-        project.add_to_role_policy(iam.PolicyStatement(
-            actions=["sts:GetServiceBearerToken"], resources=["*"],
-            conditions={"StringEquals": {"sts:AWSServiceName": "codeartifact.amazonaws.com"}},
-        ))
-        project.add_to_role_policy(iam.PolicyStatement(
-            actions=["codeartifact:GetRepositoryEndpoint", "codeartifact:ReadFromRepository"],
-            resources=[pypi.attr_arn],
-        ))
+        use_github_connection(self, project, connection_arn)
+        read_codeartifact(project, self.codeartifact)

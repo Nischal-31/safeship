@@ -1,0 +1,48 @@
+# Build and sign, on every push to master. Checks the CDK templates, then for each service:
+# build, push to ECR by commit SHA, Inspector gate, CycloneDX SBOM, Cosign signature.
+version: 0.2
+
+env:
+  variables:
+    SYFT_VERSION: "1.57.2"
+    SYFT_SHA256: "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+    # v2: v3 removed --tlog-upload=false, and signatures must stay out of the public log.
+    COSIGN_VERSION: "2.6.6"
+    COSIGN_SHA256: "5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905"
+    CFN_GUARD_VERSION: "3.4.0"
+    CFN_GUARD_SHA256: "5be26bbd2a6be7459e698baad25a0a1bf81359383387be4658a97cce64d1be2e"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.13
+    commands:
+      - aws codeartifact login --tool pip --domain "$CODEARTIFACT_DOMAIN" --domain-owner "$CODEARTIFACT_OWNER" --repository "$CODEARTIFACT_REPO"
+      - curl -sSfL -o /tmp/syft.tgz "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+      - echo "${SYFT_SHA256}  /tmp/syft.tgz" | sha256sum -c -
+      - tar -xzf /tmp/syft.tgz -C /usr/local/bin syft
+      - curl -sSfL -o /usr/local/bin/cosign "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+      - echo "${COSIGN_SHA256}  /usr/local/bin/cosign" | sha256sum -c -
+      - chmod +x /usr/local/bin/cosign
+      - curl -sSfL -o /tmp/cfn-guard.tgz "https://github.com/aws-cloudformation/cloudformation-guard/releases/download/${CFN_GUARD_VERSION}/cfn-guard-v3-x86_64-linux-latest.tar.gz"
+      - echo "${CFN_GUARD_SHA256}  /tmp/cfn-guard.tgz" | sha256sum -c -
+      - tar -xzf /tmp/cfn-guard.tgz -C /usr/local/bin --strip-components=1 cfn-guard-v3-x86_64-linux-latest/cfn-guard
+      - python -m venv .venv
+      - for s in infra/ scripts/; do .venv/bin/pip install -q -r "$s/requirements-dev.txt" || exit 1; done
+
+  pre_build:
+    commands:
+      - aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+      - export TAG="$CODEBUILD_RESOLVED_SOURCE_VERSION"
+
+  build:
+    commands:
+      - make iac
+      - ./scripts/build-images.sh
+
+artifacts:
+  # Stored as builds/<commit SHA>/ in the KMS-encrypted artifacts bucket.
+  name: $CODEBUILD_RESOLVED_SOURCE_VERSION
+  files:
+    - sbom/*
+    - images.txt
