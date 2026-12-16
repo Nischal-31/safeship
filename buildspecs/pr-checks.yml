@@ -25,10 +25,12 @@ phases:
       - echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum -c -
       - tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy
       - pip install -q "semgrep==${SEMGREP_VERSION}"
-      - python -m venv .venv
-      - for s in services/*/ infra/; do .venv/bin/pip install -q -r "$s/requirements-dev.txt" || exit 1; done
 
   build:
     commands:
+      # Scan before installing the PR's dependencies: the scans need none of them, and a
+      # PR with a flagged package never gets to install it.
       - make scan
+      - python -m venv .venv
+      - for s in services/*/ infra/; do .venv/bin/pip install -q -r "$s/requirements-dev.txt" || exit 1; done
       - make test
