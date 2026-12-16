@@ -2,13 +2,14 @@
 
 A secure, multi-account release pipeline on AWS. Code goes from a tooling account to staging and production only after security gates pass. Production deploys go out as a canary that rolls back on its own when CloudWatch alarms fire.
 
-> Work in progress. This is Project 1 of a three-part DevSecOps portfolio.
+> Project 1 of a three-part DevSecOps portfolio.
 
-## Planned flow
+## Flow
 
 1. **Pull request checks (CodeBuild):** Gitleaks, Semgrep, Trivy and unit tests. Any failure blocks the merge.
 2. **Build and sign (CodePipeline, tooling account):** Docker build, ECR scan with Inspector, CycloneDX SBOM, cfn-guard on CDK templates, Cosign signature with a KMS key.
 3. **Deploy (CodeDeploy, cross-account):** blue/green to staging, then manual approval, then a 10% canary in production with alarm-based rollback.
+4. **Tell people (EventBridge):** approvals waiting, failed actions and release results go to Slack.
 
 ## Stack
 
@@ -18,11 +19,12 @@ Python FastAPI services · AWS CDK (Python) · CodePipeline V2 · CodeBuild · C
 
 | Path | Contents |
 |---|---|
-| `services/` | FastAPI microservices and their Dockerfiles: `api` (public entry point), `orders` (SQLite store), `notifier` (becomes a Lambda function in 1.5) |
+| `services/` | FastAPI microservices and their Dockerfiles: `api` (public entry point), `orders` (SQLite store), `notifier` (a Lambda function in AWS, an HTTP service locally) |
 | `docker-compose.yml` | Runs the three services locally |
 | `infra/` | AWS CDK app (Python): GitHub connection, pull request checks, build and sign, the release pipeline, and the staging environment |
 | `policies/` | Custom Semgrep rules and cfn-guard rules, each with tests |
 | `buildspecs/` | CodeBuild buildspec files |
+| `docs/` | Write-up: [the blog post draft](docs/blog.md) |
 | `scripts/` | Account setup, the image build script, the Inspector gate, and the pipeline's deploy, integration test and teardown helpers |
 
 ## Accounts
@@ -90,18 +92,20 @@ Trade-offs:
 | Build | BuildScanSign | Build and sign, above |
 | Staging | VerifyAndPrepare | Runs `cosign verify` on every image and stops the release if any signature is missing or invalid; [`scripts/prepare_deploy.py`](scripts/prepare_deploy.py) writes the deploy inputs |
 | Staging | DeployApi | CodeDeploy blue/green: starts the new `api` tasks behind the test listener (port 8080), then moves the production listener (port 80) to them |
-| Staging | DeployOrders, DeployNotifier | ECS rolling deployments with the circuit breaker, which rolls back failing tasks |
+| Staging | DeployOrders | ECS rolling deployment with the circuit breaker, which rolls back failing tasks |
+| Staging | DeployNotifier | [`scripts/deploy_lambda.py`](scripts/deploy_lambda.py), in the target account: points the function at the signed image, publishes a version, then a CodeDeploy deployment runs the pre-traffic hook and moves the `live` alias |
 | Staging | IntegrationTest | [`scripts/integration_test.py`](scripts/integration_test.py) waits until the ALB serves the new commit on `/version`, then checks health and an order round trip through all three services |
 | Production | Approve | Manual approval in the CodePipeline console; nothing in production changes until a person approves the release |
-| Production | VerifyAndPrepare, Deploy*, IntegrationTest | As in staging, against the production account. `api` goes out as a CodeDeploy canary: 10% of traffic for five minutes, then the rest |
+| Production | VerifyAndPrepare, Deploy*, IntegrationTest | As in staging, against the production account. `api` and the notifier go out as CodeDeploy canaries: 10% of traffic for five minutes, then the rest |
 
 Each environment (`SafeshipStaging` in the staging account, `SafeshipProduction` in the production account) is the same CDK stack:
 
-- **ECS on Fargate** across two Availability Zones, one task per service. `api` is behind a public ALB; `orders` and `notifier` are internal and found through Cloud Map (`orders.safeship.local`), and accept traffic only from `api`.
+- **ECS on Fargate** across two Availability Zones, one task each for `api` and `orders`. `api` is behind a public ALB; `orders` is internal, found through Cloud Map (`orders.safeship.local`), and accepts traffic only from `api`.
+- **notifier on Lambda,** run from the same signed image by the Lambda runtime interface client. `api` invokes its `live` alias asynchronously; its task role may invoke nothing else. A `BeforeAllowTraffic` hook ([`infra/hooks/notifier_pre_traffic.py`](infra/hooks/notifier_pre_traffic.py)) invokes the new version with a test order and fails the deployment unless it answers correctly; an alarm on the alias's errors rolls it back after traffic moves.
 - **Hardened tasks:** read-only root filesystem with a writable `/tmp` volume, non-root user, logs in CloudWatch for two weeks.
 - **Rollback:** CloudWatch alarms on the ALB's 5xx count and p95 latency are attached to the CodeDeploy deployment group, which rolls back on alarm or failure. In production this happens during the canary, while only 10% of traffic reaches the new tasks.
 - **Differences:** staging shifts `api` traffic all at once (`ECSAllAtOnce`) and its test listener (port 8080) is open; production uses `ECSCanary10Percent5Minutes` and its test listener accepts no traffic.
-- **X-Ray tracing:** the services run under OpenTelemetry auto-instrumentation (FastAPI requests, and `api`'s calls to `orders` and `notifier`), with X-Ray trace IDs. Each task has an AWS Distro for OpenTelemetry collector sidecar that listens on the task's loopback only and sends the traces to X-Ray; the task role may only write traces. The service map shows `api` calling `orders` and `notifier`. Health checks are not traced, and tracing is off under `docker compose`.
+- **X-Ray tracing:** the services run under OpenTelemetry auto-instrumentation (FastAPI requests, and `api`'s calls to `orders` and the notifier), with X-Ray trace IDs. Each task has an AWS Distro for OpenTelemetry collector sidecar that listens on the task's loopback only and sends the traces to X-Ray; the task role may only write traces. The service map shows `api` calling `orders` and the notifier; the Lambda function has X-Ray active tracing. Health checks are not traced, and tracing is off under `docker compose`.
 - **Cross-account access:** the pipeline deploys by assuming `safeship-pipeline-deploy` in the environment's account; reads use `safeship-pipeline-read`. Only roles from the `SafeshipPipeline` stack in the tooling account can assume them. Both environments pull images from the tooling account's ECR.
 
 Deploy and remove (all CDK commands run as the tooling account, which staging and production trust):
@@ -123,11 +127,71 @@ First rollout on new accounts, in this order: `PIPELINE_STAGES= make deploy-tool
 Trade-offs:
 
 - **No NAT gateway.** Tasks run in public subnets with public IPs to pull images, saving about $32 a month; their security groups accept traffic only from the ALB or `api`. Private subnets with a NAT gateway or VPC endpoints are the production-grade alternative.
-- **Only `api` is blue/green.** It is the public service the alarms watch. `orders` and `notifier` use ECS rolling deployments, so the internal services need no load balancer of their own.
+- **Only `api` is blue/green on ECS.** It is the public service the alarms watch. `orders` uses an ECS rolling deployment, so the internal service needs no load balancer of its own.
 - **Starting images.** CDK starts a new environment with `bootstrapImageTag`; every release after that comes from the pipeline. CloudFormation cannot change the task definition of a service CodeDeploy runs, so the `api` service names its task family rather than a revision: a CDK change registers a new revision, and the next release builds on it.
 - **Public test listener in staging.** Port 8080 is open like port 80 so a release can be checked before traffic moves; production closes it.
 
-Cost: about $1.50 a day per running environment (the ALB and three Fargate tasks), $3 with both. Run `make destroy-staging` and `make destroy-production` after each session.
+Cost: about $1.50 a day per running environment (the ALB and two Fargate tasks; the Lambda function costs nothing at this volume), $3 with both. Run `make destroy-staging` and `make destroy-production` after each session.
+
+## Slack notifications
+
+`SafeshipNotifications` (tooling account) sends three kinds of pipeline event to a Slack channel through EventBridge rules and an API destination: a release waiting for approval, any failed action (a deploy action fails when CodeDeploy rolls back), and every release's end state. Undeliverable events go to a dead-letter queue.
+
+The incoming webhook URL is a credential, so it is never in the repo or in a template; CloudFormation resolves it from Secrets Manager at deploy time:
+
+```bash
+aws secretsmanager create-secret --profile safeship-tooling --name safeship/slack-webhook \
+  --secret-string 'https://hooks.slack.com/services/...'
+make deploy-notifications
+```
+
+## Everything up, everything down
+
+```bash
+make up     # tooling, then a build, then both environments on those images, then the pipeline stages and a release
+make down   # both environments and the pipeline: everything billed by the hour
+```
+
+`make up` follows the order the accounts need: the pipeline first without environments (it builds and signs the first images), the environments started on those images (`BOOTSTRAP_TAG`), then the pipeline again with its Staging and Production stages, and a release that stops at the production approval. `make release` starts a release on its own; `make release REVISION=<commit>` releases any pushed commit.
+
+`make down` keeps what costs nothing idle and is slow to rebuild: the GitHub connection (its GitHub App authorization), the pull request checks, ECR with its images, and the Cosign key, whose signatures stay valid.
+
+## Rollback demo
+
+The `demo/slow-api` branch (never merged) is a bad release: every answer is correct but takes 1.5 seconds, so the unit and integration tests pass and only an alarm can stop it.
+
+```bash
+make release REVISION=$(git rev-parse origin/demo/slow-api)   # passes staging, waits for approval
+make load ENV=production MINUTES=12                            # in a second terminal: steady traffic
+# approve the release in the CodePipeline console
+```
+
+In production the canary sends 10% of requests to the slow tasks. That puts the ALB's p95 response time over one second, the `safeship-production-api-p95-latency` alarm fires after two minutes, and CodeDeploy moves all traffic back to the old tasks before the canary ends. The pipeline's DeployApi action fails, and Slack gets the failure. Afterwards, release `master` again with `make release`.
+
+## Threat model
+
+What the pipeline defends against, and the control that does it:
+
+| Threat | Control |
+|---|---|
+| A secret committed to the repo | Gitleaks in the pre-commit hook and in the PR check |
+| Vulnerable or injectable code merged | Semgrep (registry rules plus a tested custom SQL injection rule) and unit tests in the PR check; branch protection blocks the merge, admins included |
+| A vulnerable or typosquatted dependency | Pinned versions; CodeArtifact as the only package source in CodeBuild; Trivy in the PR check; Inspector on every pushed image, with a gate on fixable criticals |
+| An image changed after it was tested | Immutable ECR tags; deploys by digest; a Cosign signature from a KMS key that only the build can use, verified before every deploy |
+| An insecure infrastructure change | cfn-lint and cfn-guard rules (encryption, no public buckets, no wildcard IAM actions, immutable and encrypted ECR) on every synthesized template |
+| A compromised build reaching production | Separate accounts; environments trust only roles from the pipeline stack; a person approves every production release |
+| A bad release hurting users | Integration tests in staging; canaries in production, rolled back by 5xx, latency and Lambda error alarms; a pre-traffic check on the notifier |
+| An attacker inside a container | Non-root user, read-only root filesystem, no shell tools added; tasks accept traffic only from the ALB or `api`; the collector listens on loopback only |
+
+Out of scope for this project: runtime threat detection and admission policies (Project 2), a WAF on the ALB, and DDoS protection beyond AWS Shield Standard.
+
+## Trade-offs
+
+- **Cost over isolation in the network.** No NAT gateway and no private subnets (see above). The security groups carry the isolation.
+- **Cosign without a transparency log.** Signatures stay in ECR next to the images and are not published to the public Rekor log, because the images are private. Verification therefore trusts the KMS key alone.
+- **A KMS signing key instead of keyless signing.** Keyless (OIDC) signing needs a public identity provider and log; a KMS key that only the build role can use keeps everything inside the accounts.
+- **Manual approval, not automatic promotion.** Production changes only when a person approves, which is slower but makes a human the last check on every release.
+- **The notifier hook checks the newest version.** CodeDeploy does not hand the hook its target version, so the hook tests the newest published one; both deploy paths publish it just before the deployment starts.
 
 ## Local setup
 
@@ -149,5 +213,5 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.2 Pull request checks in CodeBuild
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
-- [ ] 1.5 Production canary and automatic rollback (production, manual approval and canary with alarm rollback done; notifier Lambda canary, EventBridge to Slack and the rollback recording left)
-- [ ] 1.6 One-command deploy, demo, write-up
+- [ ] 1.5 Production canary and automatic rollback (done except the Slack webhook and the rollback recording)
+- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down`, threat model, trade-offs and the blog draft done; demo video left)
