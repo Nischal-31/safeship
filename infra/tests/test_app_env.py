@@ -72,3 +72,30 @@ def test_api_service_names_its_task_family_so_cdk_changes_reach_the_next_release
     template().has_resource_properties("AWS::ECS::Service", {
         "ServiceName": "safeship-staging-api", "TaskDefinition": "safeship-staging-api",
     })
+
+
+def production() -> Template:
+    stack = AppEnvStack(
+        cdk.App(), "Prod", env=cdk.Environment(account="333333333333", region="us-east-1"),
+        stage="production", tooling_account="111111111111", bootstrap_image_tag="abc",
+    )
+    return Template.from_stack(stack)
+
+
+def test_production_api_releases_by_canary_with_alarm_rollback():
+    production().has_resource_properties("AWS::CodeDeploy::DeploymentGroup", {
+        "DeploymentGroupName": "safeship-api-production",
+        "DeploymentConfigName": "CodeDeployDefault.ECSCanary10Percent5Minutes",
+        "AlarmConfiguration": Match.object_like({"Enabled": True}),
+    })
+    template().has_resource_properties("AWS::CodeDeploy::DeploymentGroup", {
+        "DeploymentConfigName": "CodeDeployDefault.ECSAllAtOnce",
+    })
+
+
+def test_production_test_listener_accepts_no_traffic():
+    def test_port_open(t: Template) -> bool:
+        groups = t.find_resources("AWS::EC2::SecurityGroup").values()
+        rules = [r for g in groups for r in g["Properties"].get("SecurityGroupIngress", [])]
+        return any(r.get("FromPort") == 8080 for r in rules)
+    assert test_port_open(template()) and not test_port_open(production())

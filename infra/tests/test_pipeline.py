@@ -15,7 +15,8 @@ def template() -> Template:
     stack = PipelineStack(
         app, "Pipeline", env=ENV,
         connection_arn="arn:aws:codeconnections:us-east-1:111111111111:connection/abc",
-        github_owner="o", github_repo="r", build=build, codeartifact=REPO, environments={"staging": "222222222222"},
+        github_owner="o", github_repo="r", build=build, codeartifact=REPO,
+        environments={"staging": "222222222222", "production": "333333333333"},
     )
     return Template.from_stack(stack)
 
@@ -36,7 +37,7 @@ def test_build_is_started_by_the_pipeline_with_docker():
 def test_v2_pipeline_with_source_build_staging():
     t = template()
     t.has_resource_properties("AWS::CodePipeline::Pipeline", {"PipelineType": "V2"})
-    assert [s["Name"] for s in stages()] == ["Source", "Build", "Staging"]
+    assert [s["Name"] for s in stages()] == ["Source", "Build", "Staging", "Production"]
 
 
 def test_signatures_are_verified_before_any_deploy():
@@ -55,3 +56,11 @@ def test_deploys_assume_the_staging_role():
 def test_api_uses_codedeploy_blue_green():
     api = next(a for a in stages()[2]["Actions"] if a["Name"] == "DeployApi")
     assert api["ActionTypeId"]["Provider"] == "CodeDeployToECS"
+
+
+def test_production_waits_for_manual_approval_before_anything_else():
+    prod = {a["Name"]: a for a in stages()[3]["Actions"]}
+    assert prod["Approve"]["ActionTypeId"]["Category"] == "Approval"
+    assert prod["Approve"]["RunOrder"] == 1
+    assert min(a["RunOrder"] for n, a in prod.items() if n != "Approve") == 2
+    assert prod["DeployApi"]["RoleArn"] == "arn:aws:iam::333333333333:role/safeship-pipeline-deploy"

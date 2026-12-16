@@ -13,7 +13,7 @@ ctx = app.node.try_get_context
 region = ctx("region")
 # Account IDs come from the environment (make sets them from the SSO profiles), not the repo.
 tooling_account = os.environ["CDK_DEFAULT_ACCOUNT"]
-environments = {"staging": os.environ["STAGING_ACCOUNT"]}
+environments = {"staging": os.environ["STAGING_ACCOUNT"], "production": os.environ["PRODUCTION_ACCOUNT"]}
 # Environments the pipeline deploys to. Empty on a first rollout: the pipeline must build
 # signed images before an environment can start, and an environment must exist (its deploy
 # role) before the pipeline can reference it. See make up.
