@@ -1,7 +1,10 @@
-.PHONY: help hooks venv test scan iac accounts bootstrap up down
+.PHONY: help hooks venv test scan iac accounts bootstrap deploy-tooling deploy-staging destroy-staging up down
 
 REGION ?= us-east-1
 account = $(shell aws sts get-caller-identity --profile safeship-$(1) --query Account --output text)
+# Every CDK command runs as the tooling account; staging and production trust it (make bootstrap).
+CDK = cd infra && STAGING_ACCOUNT=$(call account,staging) PRODUCTION_ACCOUNT=$(call account,prod) \
+	CDK_DISABLE_CLI_TELEMETRY=1 cdk --profile safeship-tooling
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -25,7 +28,7 @@ scan: ## Run the local security scans (secrets, SAST, dependencies); every scan 
 	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; echo "All scans passed"
 
 iac: ## Synthesize the CDK app, then cfn-lint and cfn-guard every template
-	cd infra && CDK_DEFAULT_ACCOUNT=111111111111 CDK_OUTDIR=cdk.out \
+	cd infra && CDK_DEFAULT_ACCOUNT=111111111111 STAGING_ACCOUNT=222222222222 PRODUCTION_ACCOUNT=333333333333 CDK_OUTDIR=cdk.out \
 	  CDK_CONTEXT_JSON="$$(python3 -c 'import json; print(json.dumps(json.load(open("cdk.json"))["context"]))')" \
 	  $(CURDIR)/.venv/bin/python app.py
 	$(CURDIR)/.venv/bin/cfn-lint --non-zero-exit-code error infra/cdk.out/*.template.json
@@ -42,6 +45,15 @@ bootstrap: ## cdk bootstrap the 3 accounts; staging and production trust the too
 	    --cloudformation-execution-policies arn:aws:iam::aws:policy/AdministratorAccess \
 	    aws://$$(aws sts get-caller-identity --profile safeship-$$env --query Account --output text)/$(REGION) || exit 1; \
 	done
+
+deploy-tooling: ## Deploy the tooling account stacks: GitHub connection, PR checks, build, pipeline
+	$(CDK) deploy --require-approval never SafeshipGithubConnection SafeshipPrChecks SafeshipBuild SafeshipPipeline
+
+deploy-staging: ## Create or update the staging environment
+	$(CDK) deploy --require-approval never --exclusively SafeshipStaging
+
+destroy-staging: ## Destroy the staging environment (stops its hourly cost)
+	$(CDK) destroy --force SafeshipStaging
 
 up: ## Deploy the pipeline and stacks (Phase 1.6)
 	@echo "Not built yet"; exit 1

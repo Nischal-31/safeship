@@ -10,10 +10,12 @@ mkdir -p sbom
 for svc in api orders notifier; do
   repo="safeship/$svc"
   ref="$REGISTRY/$repo"
-  if aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
-    # Tags are immutable. A rerun skips the image; if an earlier run failed its gate,
-    # the image stays unsigned and the deploy stage refuses it.
-    echo "$repo:$TAG already exists; skipping"
+  if digest=$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$TAG" \
+      --query 'imageDetails[0].imageDigest' --output text 2>/dev/null); then
+    # Tags are immutable, so a rerun reuses the image. If an earlier run failed its gate,
+    # the image is unsigned and the deploy stage's signature check refuses it.
+    echo "$repo:$TAG already exists; reusing $digest"
+    echo "$svc $ref@$digest" >> images.txt
     continue
   fi
   docker build -t "$ref:$TAG" "services/$svc"
