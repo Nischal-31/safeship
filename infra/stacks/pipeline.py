@@ -66,7 +66,7 @@ class PipelineStack(Stack):
         source_output = codepipeline.Artifact("Source")
         source = actions.CodeStarConnectionsSourceAction(
             action_name="GitHub", connection_arn=connection_arn, owner=github_owner, repo=github_repo,
-            branch="master", output=source_output, variables_namespace="Source",
+            branch="master", output=source_output, variables_namespace="SourceVariables",
         )
         pipeline.add_stage(stage_name="Source", actions=[source])
 
