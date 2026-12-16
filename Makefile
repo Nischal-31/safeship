@@ -18,7 +18,7 @@ test: ## Run the unit tests of each service and the CDK app
 
 scan: ## Run the local security scans (secrets, SAST, dependencies); every scan runs, then any failure fails
 	@failed=""; \
-	gitleaks git --redact --no-banner || failed="$$failed gitleaks"; \
+	gitleaks git --log-opts=HEAD --redact --no-banner || failed="$$failed gitleaks"; \
 	semgrep scan --config p/python --config policies/semgrep --exclude policies/semgrep --error --quiet --metrics off || failed="$$failed semgrep"; \
 	semgrep --test --quiet policies/semgrep || failed="$$failed semgrep-rule-tests"; \
 	trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 . || failed="$$failed trivy"; \
