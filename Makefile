@@ -11,14 +11,15 @@ hooks: ## Install the gitleaks pre-commit hook
 
 venv: ## Create .venv with every service's dev dependencies
 	uv venv -q --allow-existing .venv
-	for s in services/*/; do uv pip install -q -p .venv -r $$s/requirements-dev.txt; done
+	for s in services/*/ infra/; do uv pip install -q -p .venv -r $$s/requirements-dev.txt; done
 
-test: ## Run each service's unit tests
-	for s in services/*/; do (cd $$s && ../../.venv/bin/pytest -q) || exit 1; done
+test: ## Run the unit tests of each service and the CDK app
+	for s in services/*/ infra/; do (cd $$s && $(CURDIR)/.venv/bin/pytest -q) || exit 1; done
 
 scan: ## Run the local security scans (secrets, SAST, dependencies)
 	gitleaks git --redact --no-banner
-	semgrep scan --config auto --error --quiet
+	semgrep scan --config p/python --config policies/semgrep --exclude policies/semgrep --error --quiet --metrics off
+	semgrep --test --quiet policies/semgrep
 	trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 .
 
 accounts: ## Create the tooling, staging and production accounts (needs EMAIL_BASE)
