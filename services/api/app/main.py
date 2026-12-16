@@ -24,7 +24,9 @@ ORDERS_URL = os.getenv("ORDERS_URL", "http://orders:8000")
 NOTIFIER_URL = os.getenv("NOTIFIER_URL", "http://notifier:8000")
 # In AWS the notifier is a Lambda function (its "live" alias); locally it is an HTTP service.
 NOTIFIER_FUNCTION = os.getenv("NOTIFIER_FUNCTION")
-http = httpx.Client(timeout=3.0)
+# Retries only failed connections (the request never reached orders, so even a POST is
+# safe to retry): covers an orders task that is stopping during a rolling deployment.
+http = httpx.Client(timeout=3.0, transport=httpx.HTTPTransport(retries=2))
 lambda_client = boto3.client("lambda") if NOTIFIER_FUNCTION else None
 
 

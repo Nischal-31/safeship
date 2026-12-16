@@ -14,9 +14,8 @@ def response(payload, error=None):
     return r
 
 
-def test_target_version_comes_from_the_appspec():
-    content = json.dumps({"Resources": [{"notifier": {"Properties": {"CurrentVersion": "3", "TargetVersion": "4"}}}]})
-    assert hook.target_version(content) == "4"
+def test_target_version_is_the_newest_published_version():
+    assert hook.target_version(["$LATEST", "2", "10", "9"]) == "10"
 
 
 def test_only_the_expected_answer_is_healthy():

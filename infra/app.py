@@ -5,6 +5,7 @@ import aws_cdk as cdk
 from stacks.app_env import AppEnvStack
 from stacks.build import BuildStack
 from stacks.github_connection import GithubConnectionStack
+from stacks.notifications import NotificationsStack
 from stacks.pipeline import PipelineStack
 from stacks.pr_checks import PrChecksStack
 
@@ -47,6 +48,8 @@ PipelineStack(
     codeartifact=pr_checks.codeartifact,
     environments={s: environments[s] for s in pipeline_stages},
 )
+# Needs the Slack webhook in Secrets Manager first (make deploy-notifications).
+NotificationsStack(app, "SafeshipNotifications", env=tooling, pipeline_name="safeship")
 for stage, account in environments.items():
     AppEnvStack(
         app,

@@ -24,12 +24,17 @@ def test_api_is_released_by_codedeploy_blue_green():
     })
 
 
-def test_internal_services_roll_back_on_failure():
-    template().has_resource_properties("AWS::ECS::Service", {
+def test_internal_services_roll_back_on_failure_without_a_gap():
+    t = template()
+    t.has_resource_properties("AWS::ECS::Service", {
         "ServiceName": "safeship-staging-orders",
         "DeploymentConfiguration": Match.object_like({
             "DeploymentCircuitBreaker": {"Enable": True, "Rollback": True},
+            "MinimumHealthyPercent": 100, "MaximumPercent": 200,
         }),
+    })
+    t.has_resource_properties("AWS::ServiceDiscovery::Service", {
+        "Name": "orders", "DnsConfig": Match.object_like({"DnsRecords": [{"TTL": 10, "Type": "A"}]}),
     })
 
 
