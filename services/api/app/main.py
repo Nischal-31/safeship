@@ -1,0 +1,58 @@
+import logging
+import os
+
+import httpx
+from fastapi import Body, FastAPI, HTTPException
+
+app = FastAPI(title="safeship-api")
+log = logging.getLogger("api")
+VERSION = os.getenv("APP_VERSION", "dev")
+ORDERS_URL = os.getenv("ORDERS_URL", "http://orders:8000")
+NOTIFIER_URL = os.getenv("NOTIFIER_URL", "http://notifier:8000")
+http = httpx.Client(timeout=3.0)
+
+
+@app.get("/health")
+def health() -> dict:
+    # Target for the ALB health check and CodeDeploy hooks.
+    return {"status": "ok"}
+
+
+@app.get("/version")
+def version() -> dict:
+    # Lets the canary step confirm which build is serving traffic.
+    return {"version": VERSION}
+
+
+@app.get("/orders")
+def list_orders():
+    return _orders("GET", "/orders")
+
+
+@app.get("/orders/{order_id}")
+def get_order(order_id: int):
+    return _orders("GET", f"/orders/{order_id}")
+
+
+@app.post("/orders", status_code=201)
+def create_order(order: dict = Body(...)):
+    # The orders service validates the body; its 422 is passed back unchanged.
+    created = _orders("POST", "/orders", json=order)
+    try:
+        http.post(f"{NOTIFIER_URL}/notify", json=created).raise_for_status()
+    except httpx.HTTPError:
+        # Notification is best effort: a down notifier must not fail the order.
+        log.warning("notify failed for order %s", created.get("id"))
+    return created
+
+
+def _orders(method: str, path: str, **kwargs):
+    try:
+        r = http.request(method, f"{ORDERS_URL}{path}", **kwargs)
+    except httpx.HTTPError:
+        raise HTTPException(502, "orders service unavailable")
+    if r.status_code >= 500:
+        raise HTTPException(502, "orders service error")
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.json().get("detail"))
+    return r.json()

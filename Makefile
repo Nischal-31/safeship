@@ -1,10 +1,17 @@
-.PHONY: help hooks scan up down
+.PHONY: help hooks venv test scan up down
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
 
 hooks: ## Install the gitleaks pre-commit hook
 	git config core.hooksPath .githooks
+
+venv: ## Create .venv with every service's dev dependencies
+	uv venv -q --allow-existing .venv
+	for s in services/*/; do uv pip install -q -p .venv -r $$s/requirements-dev.txt; done
+
+test: ## Run each service's unit tests
+	for s in services/*/; do (cd $$s && ../../.venv/bin/pytest -q) || exit 1; done
 
 scan: ## Run the local security scans (secrets, SAST, dependencies)
 	gitleaks git --redact --no-banner
