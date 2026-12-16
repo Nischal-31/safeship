@@ -164,7 +164,12 @@ class AppEnvStack(Stack):
                 service = ecs.FargateService(
                     self, f"{svc.capitalize()}Service", **common,
                     circuit_breaker=ecs.DeploymentCircuitBreaker(enable=True, rollback=True),
-                    cloud_map_options=ecs.CloudMapOptions(name=svc, container_port=PORT),
+                    # One task: start the new one before stopping the old, and keep DNS
+                    # answers short-lived so api stops resolving the old task quickly.
+                    min_healthy_percent=100, max_healthy_percent=200,
+                    cloud_map_options=ecs.CloudMapOptions(
+                        name=svc, container_port=PORT, dns_ttl=Duration.seconds(10),
+                    ),
                 )
             services[svc] = service
         services["orders"].connections.allow_from(services["api"], ec2.Port.tcp(PORT))
