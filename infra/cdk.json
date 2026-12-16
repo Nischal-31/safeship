@@ -1,0 +1,9 @@
+{
+  "app": "../.venv/bin/python app.py",
+  "context": {
+    "region": "us-east-1",
+    "githubOwner": "Nischal-31",
+    "githubRepo": "safeship",
+    "githubUserId": "102909999"
+  }
+}

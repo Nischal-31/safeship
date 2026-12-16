@@ -1,0 +1,12 @@
+rules:
+  - id: sql-built-with-string-formatting
+    message: >-
+      SQL built with string formatting is open to SQL injection.
+      Pass values as query parameters (? placeholders) instead.
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: $DB.execute(f"...", ...)
+      - pattern: $DB.execute("..." % $ARGS, ...)
+      - pattern: $DB.execute("...".format(...), ...)
+      - pattern: $DB.execute($QUERY + $VALUE, ...)
