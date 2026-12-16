@@ -20,10 +20,10 @@ Python FastAPI services · AWS CDK (Python) · CodePipeline V2 · CodeBuild · C
 |---|---|
 | `services/` | FastAPI microservices and their Dockerfiles: `api` (public entry point), `orders` (SQLite store), `notifier` (becomes a Lambda function in 1.5) |
 | `docker-compose.yml` | Runs the three services locally |
-| `infra/` | AWS CDK app (Python) for the tooling account: GitHub connection, pull request checks, and build and sign |
+| `infra/` | AWS CDK app (Python): GitHub connection, pull request checks, build and sign, the release pipeline, and the staging environment |
 | `policies/` | Custom Semgrep rules and cfn-guard rules, each with tests |
 | `buildspecs/` | CodeBuild buildspec files |
-| `scripts/` | Account setup, the image build script and the Inspector gate |
+| `scripts/` | Account setup, the image build script, the Inspector gate, and the pipeline's deploy, integration test and teardown helpers |
 
 ## Accounts
 
@@ -98,6 +98,7 @@ The staging environment (`SafeshipStaging`, in the staging account):
 - **ECS on Fargate** across two Availability Zones, one task per service. `api` is behind a public ALB; `orders` and `notifier` are internal and found through Cloud Map (`orders.safeship.local`), and accept traffic only from `api`.
 - **Hardened tasks:** read-only root filesystem with a writable `/tmp` volume, non-root user, logs in CloudWatch for two weeks.
 - **Rollback:** CloudWatch alarms on the ALB's 5xx count and p95 latency are attached to the CodeDeploy deployment group, which rolls back on alarm or failure.
+- **X-Ray tracing:** the services run under OpenTelemetry auto-instrumentation (FastAPI requests, and `api`'s calls to `orders` and `notifier`), with X-Ray trace IDs. Each task has an AWS Distro for OpenTelemetry collector sidecar that listens on the task's loopback only and sends the traces to X-Ray; the task role may only write traces. The service map shows `api` calling `orders` and `notifier`. Health checks are not traced, and tracing is off under `docker compose`.
 - **Cross-account access:** the pipeline deploys by assuming `safeship-pipeline-deploy` in the staging account; reads use `safeship-pipeline-read`. Only roles from the `SafeshipPipeline` stack in the tooling account can assume them. Staging pulls images from the tooling account's ECR.
 
 Deploy and remove (all CDK commands run as the tooling account, which staging trusts):
@@ -108,13 +109,17 @@ make deploy-staging    # create or update staging
 make destroy-staging   # remove staging between sessions
 ```
 
+`make destroy-staging` first removes the ALB's listeners ([`scripts/remove-listeners.sh`](scripts/remove-listeners.sh)): CodeDeploy swaps which target group each listener uses, so CloudFormation's delete order goes stale and it would otherwise try to delete a target group still in use.
+
+To bring staging back after a destroy, use the first-rollout order below, starting with `PIPELINE_STAGES= make deploy-tooling`. The pipeline's key and bucket policies name the old deploy role, and a recreated role is a new principal.
+
 First rollout on new accounts, in this order: `PIPELINE_STAGES= make deploy-tooling` (the pipeline without environments builds and signs the first images), set `bootstrapImageTag` in [`infra/cdk.json`](infra/cdk.json) to that commit, `make deploy-staging`, then `make deploy-tooling` again and release. The environment's deploy role must exist before the pipeline can name it, and the environment needs signed images first.
 
 Trade-offs:
 
 - **No NAT gateway.** Tasks run in public subnets with public IPs to pull images, saving about $32 a month; their security groups accept traffic only from the ALB or `api`. Private subnets with a NAT gateway or VPC endpoints are the production-grade alternative.
 - **Only `api` is blue/green.** It is the public service the alarms watch. `orders` and `notifier` use ECS rolling deployments, so the internal services need no load balancer of their own.
-- **Starting images.** CDK starts a new environment with `bootstrapImageTag`; every release after that comes from the pipeline. `api`'s task definition is owned by CodeDeploy once created, so changes to its shape go through a release, not a CDK deploy.
+- **Starting images.** CDK starts a new environment with `bootstrapImageTag`; every release after that comes from the pipeline. CloudFormation cannot change the task definition of a service CodeDeploy runs, so the `api` service names its task family rather than a revision: a CDK change registers a new revision, and the next release builds on it.
 - **Public test listener.** Port 8080 is open like port 80. That is fine for staging; production in 1.5 restricts it.
 
 Cost while staging runs: about $1.50 a day (the ALB and three Fargate tasks). Run `make destroy-staging` after each session.
@@ -138,6 +143,6 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.1 Organizations accounts and sample app
 - [x] 1.2 Pull request checks in CodeBuild
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
-- [ ] 1.4 CodePipeline and blue/green to staging (pipeline, staging, signature check and integration tests done; X-Ray tracing left)
+- [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
 - [ ] 1.5 Production canary and automatic rollback
 - [ ] 1.6 One-command deploy, demo, write-up
