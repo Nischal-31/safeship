@@ -1,4 +1,7 @@
-.PHONY: help hooks venv test scan accounts up down
+.PHONY: help hooks venv test scan accounts bootstrap up down
+
+REGION ?= us-east-1
+account = $(shell aws sts get-caller-identity --profile safeship-$(1) --query Account --output text)
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -20,6 +23,14 @@ scan: ## Run the local security scans (secrets, SAST, dependencies)
 
 accounts: ## Create the tooling, staging and production accounts (needs EMAIL_BASE)
 	./scripts/create-accounts.sh
+
+bootstrap: ## cdk bootstrap the 3 accounts; staging and production trust the tooling account
+	cdk bootstrap --profile safeship-tooling aws://$(call account,tooling)/$(REGION)
+	for env in staging prod; do \
+	  cdk bootstrap --profile safeship-$$env --trust $(call account,tooling) \
+	    --cloudformation-execution-policies arn:aws:iam::aws:policy/AdministratorAccess \
+	    aws://$$(aws sts get-caller-identity --profile safeship-$$env --query Account --output text)/$(REGION) || exit 1; \
+	done
 
 up: ## Deploy the pipeline and stacks (Phase 1.6)
 	@echo "Not built yet"; exit 1
