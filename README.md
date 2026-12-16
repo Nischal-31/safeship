@@ -162,11 +162,24 @@ The `demo/slow-api` branch (never merged) is a bad release: every answer is corr
 
 ```bash
 make release REVISION=$(git rev-parse origin/demo/slow-api)   # passes staging, waits for approval
-make load ENV=production MINUTES=12                            # in a second terminal: steady traffic
+make load ENV=production MINUTES=15                            # in a second terminal: steady traffic
 # approve the release in the CodePipeline console
 ```
 
-In production the canary sends 10% of requests to the slow tasks. That puts the ALB's p95 response time over one second, the `safeship-production-api-p95-latency` alarm fires after two minutes, and CodeDeploy moves all traffic back to the old tasks before the canary ends. The pipeline's DeployApi action fails, and Slack gets the failure. Afterwards, release `master` again with `make release`.
+In production the canary sends 10% of requests to the slow tasks. That puts the ALB's p95 response time over one second, the `safeship-production-api-p95-latency` alarm fires, and CodeDeploy moves all traffic back to the old tasks before the canary ends. The pipeline's DeployApi action fails, and Slack gets the failure.
+
+Recorded run (16 December 2026, release `d78b029a`, commit `9bfb533`):
+
+| Time | Event |
+|---|---|
+| 22:48:57 | Release approved; CodeDeploy canary `d-YWQH60KEN` starts and sends 10% of traffic to the slow tasks |
+| 22:56:41 | `safeship-production-api-p95-latency` goes from OK to ALARM; the 5xx alarm stays OK |
+| 22:57:00 | CodeDeploy stops the canary: "Activated alarms: <safeship-production-api-p95-latency>" |
+| 22:57:04 | Rollback `d-8BOKFXJEN` completes: all traffic is back on the old tasks |
+
+The load script saw no failed request, and production kept serving the previous release. Slack received "DeployApi failed" and "release ended: FAILED".
+
+The first run, an hour earlier, was stopped by the 5xx alarm instead: `api` returned `502` on 10 of several thousand requests while `DeployOrders` replaced the single `orders` task. That gap existed on every release. The fix: `orders` starts its new task before stopping the old one, its Cloud Map record lives 10 seconds, and `api` retries connections that never reached `orders`.
 
 ## Threat model
 
@@ -213,5 +226,5 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.2 Pull request checks in CodeBuild
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
-- [ ] 1.5 Production canary and automatic rollback (done except the Slack webhook and the rollback recording)
-- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down`, threat model, trade-offs and the blog draft done; demo video left)
+- [x] 1.5 Production canary and automatic rollback, notifier Lambda canary, Slack, recorded rollback
+- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down`, threat model, trade-offs and the blog draft done; a full `make down` and `make up` run and the demo video edit left)
