@@ -109,11 +109,11 @@ for env in tooling staging production; do
   done
   [[ -n "$creds" ]] || { echo "cannot assume OrganizationAccountAccessRole in $id" >&2; exit 1; }
   read -r ak sk st <<<"$creds"
-  if AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st AWS_PROFILE= \
+  if AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st env -u AWS_PROFILE \
      aws budgets describe-budget --account-id "$id" --budget-name safeship-monthly >/dev/null 2>&1; then
     echo "budget exists"
   else
-    AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st AWS_PROFILE= \
+    AWS_ACCESS_KEY_ID=$ak AWS_SECRET_ACCESS_KEY=$sk AWS_SESSION_TOKEN=$st env -u AWS_PROFILE \
     aws budgets create-budget --account-id "$id" \
       --budget "{\"BudgetName\":\"safeship-monthly\",\"BudgetType\":\"COST\",\"TimeUnit\":\"MONTHLY\",\"BudgetLimit\":{\"Amount\":\"$BUDGET_USD\",\"Unit\":\"USD\"}}" \
       --notifications-with-subscribers \

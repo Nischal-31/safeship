@@ -31,6 +31,7 @@ make hooks   # gitleaks pre-commit hook
 make venv    # one .venv with every service's dev dependencies
 make test    # unit tests for each service
 make scan    # run the security scans locally
+make bootstrap   # cdk bootstrap tooling, staging and production (SSO profiles safeship-*)
 docker compose up --build   # api on http://localhost:8000 (docs at /docs)
 ```
 
@@ -38,7 +39,7 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 
 ## Status
 
-- [ ] 1.1 Organizations accounts and sample app (services and local run done; accounts, budgets and `cdk bootstrap` left)
+- [x] 1.1 Organizations accounts and sample app
 - [ ] 1.2 Pull request checks in CodeBuild
 - [ ] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [ ] 1.4 CodePipeline and blue/green to staging
