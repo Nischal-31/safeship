@@ -1,4 +1,4 @@
-# Build and sign, on every push to master. Checks the CDK templates, then for each service:
+# Build and sign: the pipeline's build stage. Checks the CDK templates, then for each service:
 # build, push to ECR by commit SHA, Inspector gate, CycloneDX SBOM, Cosign signature.
 version: 0.2
 
@@ -33,16 +33,19 @@ phases:
   pre_build:
     commands:
       - aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
-      - export TAG="$CODEBUILD_RESOLVED_SOURCE_VERSION"
+      # The pipeline passes TAG (the commit SHA); fall back for manual runs.
+      - export TAG="${TAG:-$CODEBUILD_RESOLVED_SOURCE_VERSION}"
 
   build:
     commands:
       - make iac
       - ./scripts/build-images.sh
+      # Keep the SBOMs by commit SHA, beyond the pipeline's own artifacts.
+      - aws s3 cp --recursive sbom "s3://${ARTIFACTS_BUCKET}/builds/${TAG}/sbom"
+      - aws s3 cp images.txt "s3://${ARTIFACTS_BUCKET}/builds/${TAG}/images.txt"
 
 artifacts:
-  # Stored as builds/<commit SHA>/ in the KMS-encrypted artifacts bucket.
-  name: $CODEBUILD_RESOLVED_SOURCE_VERSION
+  # The pipeline's Build artifact: the deploy stages read images.txt.
   files:
     - sbom/*
     - images.txt

@@ -2,16 +2,13 @@ import aws_cdk as cdk
 from aws_cdk.assertions import Match, Template
 
 from stacks.build import BuildStack
-from stacks.common import CodeArtifactRepo
 
-ARN = "arn:aws:codeconnections:us-east-1:111111111111:connection/abc"
-REPO = CodeArtifactRepo("d", "arn:aws:codeartifact:us-east-1:111111111111:domain/d", "r", "arn:r")
 
 
 def template() -> Template:
     stack = BuildStack(
         cdk.App(), "Test", env=cdk.Environment(account="111111111111", region="us-east-1"),
-        connection_arn=ARN, github_owner="o", github_repo="r", codeartifact=REPO,
+        deploy_accounts=["222222222222", "333333333333"],
     )
     return Template.from_stack(stack)
 
@@ -40,11 +37,14 @@ def test_cosign_key_is_asymmetric_and_retained():
     })
 
 
-def test_build_runs_only_on_push_to_master():
-    template().has_resource_properties("AWS::CodeBuild::Project", {
-        "Triggers": {"Webhook": True, "FilterGroups": [[
-            {"Type": "EVENT", "Pattern": "PUSH"},
-            {"Type": "HEAD_REF", "Pattern": "^refs/heads/master$"},
-        ]]},
-        "Environment": Match.object_like({"PrivilegedMode": True}),
+def test_only_deploy_accounts_may_pull():
+    template().has_resource_properties("AWS::ECR::Repository", {
+        "RepositoryPolicyText": {"Statement": [Match.object_like({
+            "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+            "Effect": "Allow",
+            "Principal": {"AWS": [
+                {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, ":iam::222222222222:root"]]},
+                {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, ":iam::333333333333:root"]]},
+            ]},
+        })]},
     })

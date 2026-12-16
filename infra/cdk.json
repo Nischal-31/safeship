@@ -4,6 +4,7 @@
     "region": "us-east-1",
     "githubOwner": "Nischal-31",
     "githubRepo": "safeship",
-    "githubUserId": "102909999"
+    "githubUserId": "102909999",
+    "bootstrapImageTag": "1c3b60bd2591950cc7db2ec2863ad80ede77948b"
   }
 }

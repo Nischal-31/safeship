@@ -8,30 +8,27 @@ from aws_cdk import aws_s3 as s3
 from aws_cdk import custom_resources as cr
 from constructs import Construct
 
-from stacks.common import CodeArtifactRepo, codeartifact_env, read_codeartifact, use_github_connection
+from stacks.common import CodeArtifactRepo, codeartifact_env, read_codeartifact
 
 SERVICES = ("api", "orders", "notifier")
 
 
 class BuildStack(Stack):
-    """Build and sign: on every push to master, CodeBuild builds each service image, pushes it
-    to ECR by commit SHA, waits for Inspector, writes a CycloneDX SBOM and signs the digest
-    with Cosign and a KMS key. Runs buildspecs/build.yml."""
+    """What build and sign needs in the tooling account: ECR repositories with Inspector
+    scanning, the KMS data and Cosign keys, and the SBOM bucket. The CodeBuild project that
+    uses them is created by build_project(), inside the pipeline stack."""
 
     def __init__(
         self,
         scope: Construct,
         construct_id: str,
         *,
-        connection_arn: str,
-        github_owner: str,
-        github_repo: str,
-        codeartifact: CodeArtifactRepo,
+        deploy_accounts: list[str],
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
-        # Customer-managed key for ECR and build artifacts; 1.4 grants the deploy accounts decrypt.
+        # Customer-managed key for ECR and build artifacts.
         data_key = kms.Key(
             self, "DataKey", alias="alias/safeship-data", enable_key_rotation=True,
             removal_policy=RemovalPolicy.DESTROY, pending_window=Duration.days(7),
@@ -57,6 +54,14 @@ class BuildStack(Stack):
             )
             for svc in SERVICES
         }
+        # Staging and production pull images from here; only the pipeline pushes.
+        for repo in self.repositories.values():
+            repo.add_to_resource_policy(iam.PolicyStatement(
+                principals=[iam.AccountPrincipal(a) for a in deploy_accounts],
+                actions=["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+            ))
+        for account in deploy_accounts:
+            data_key.grant_decrypt(iam.AccountPrincipal(account))
 
         # Enhanced scanning: Amazon Inspector scans on push and rescans when new CVEs are published.
         inspector = cr.AwsCustomResource(
@@ -96,58 +101,55 @@ class BuildStack(Stack):
             removal_policy=RemovalPolicy.DESTROY, auto_delete_objects=True,
         )
 
-        project = codebuild.Project(
-            self, "Build",
-            project_name="safeship-build",
-            source=codebuild.Source.git_hub(
-                owner=github_owner,
-                repo=github_repo,
-                report_build_status=True,
-                webhook=True,
-                # Only master: it changes only through pull requests that passed the checks.
-                webhook_filters=[
-                    codebuild.FilterGroup.in_event_of(codebuild.EventAction.PUSH).and_head_ref_is("^refs/heads/master$")
-                ],
-            ),
-            build_spec=codebuild.BuildSpec.from_source_filename("buildspecs/build.yml"),
-            environment=codebuild.BuildEnvironment(
-                build_image=codebuild.LinuxBuildImage.from_code_build_image_id(
-                    "aws/codebuild/amazonlinux-x86_64-standard:5.0"
-                ),
-                compute_type=codebuild.ComputeType.SMALL,
-                privileged=True,  # Docker builds need the Docker daemon
-                environment_variables={
-                    **codeartifact_env(codeartifact, self.account),
-                    "REGISTRY": codebuild.BuildEnvironmentVariable(
-                        value=f"{self.account}.dkr.ecr.{self.region}.amazonaws.com"
-                    ),
-                    "COSIGN_KEY": codebuild.BuildEnvironmentVariable(value="awskms:///alias/safeship-cosign"),
-                },
-            ),
-            artifacts=codebuild.Artifacts.s3(
-                bucket=artifacts, path="builds", name="build", include_build_id=False, package_zip=False,
-            ),
-            encryption_key=data_key,
-            timeout=Duration.minutes(30),
-            logging=codebuild.LoggingOptions(
-                cloud_watch=codebuild.CloudWatchLoggingOptions(
-                    log_group=logs.LogGroup(
-                        self, "Logs", retention=logs.RetentionDays.ONE_MONTH,
-                        removal_policy=RemovalPolicy.DESTROY,
-                    )
-                )
-            ),
-        )
-        # Artifacts land under builds/<commit SHA>/, named by the buildspec.
-        project.node.default_child.add_property_override("Artifacts.OverrideArtifactName", True)
-        use_github_connection(self, project, connection_arn)
-        read_codeartifact(project, codeartifact)
+        self.data_key = data_key
+        self.cosign_key = cosign_key
+        self.artifacts = artifacts
 
-        for repo in self.repositories.values():
-            repo.grant_pull_push(project)
-            repo.grant(project, "ecr:DescribeImages", "ecr:DescribeImageScanFindings")
-        # Enhanced scan findings come from Inspector, which has no resource-level permissions.
-        project.add_to_role_policy(iam.PolicyStatement(
-            actions=["inspector2:ListFindings", "inspector2:ListCoverage"], resources=["*"],
-        ))
-        cosign_key.grant(project, "kms:Sign", "kms:GetPublicKey", "kms:DescribeKey")
+
+
+def build_project(scope: Construct, build: BuildStack, codeartifact: CodeArtifactRepo) -> codebuild.PipelineProject:
+    """The pipeline's build stage: builds each image, pushes it to ECR by commit SHA, waits for
+    Inspector, writes a CycloneDX SBOM and signs the digest with Cosign. The pipeline passes
+    TAG, the commit SHA. Runs buildspecs/build.yml."""
+    stack = Stack.of(scope)
+    project = codebuild.PipelineProject(
+        scope, "Build",
+        project_name="safeship-build",
+        build_spec=codebuild.BuildSpec.from_source_filename("buildspecs/build.yml"),
+        environment=codebuild.BuildEnvironment(
+            build_image=codebuild.LinuxBuildImage.from_code_build_image_id(
+                "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+            ),
+            compute_type=codebuild.ComputeType.SMALL,
+            privileged=True,  # Docker builds need the Docker daemon
+            environment_variables={
+                **codeartifact_env(codeartifact, stack.account),
+                "REGISTRY": codebuild.BuildEnvironmentVariable(
+                    value=f"{stack.account}.dkr.ecr.{stack.region}.amazonaws.com"
+                ),
+                "COSIGN_KEY": codebuild.BuildEnvironmentVariable(value="awskms:///alias/safeship-cosign"),
+                "ARTIFACTS_BUCKET": codebuild.BuildEnvironmentVariable(value=build.artifacts.bucket_name),
+            },
+        ),
+        encryption_key=build.data_key,
+        timeout=Duration.minutes(30),
+        logging=codebuild.LoggingOptions(
+            cloud_watch=codebuild.CloudWatchLoggingOptions(
+                log_group=logs.LogGroup(
+                    scope, "BuildLogs", retention=logs.RetentionDays.ONE_MONTH,
+                    removal_policy=RemovalPolicy.DESTROY,
+                )
+            )
+        ),
+    )
+    read_codeartifact(project, codeartifact)
+    build.artifacts.grant_put(project)
+    for repo in build.repositories.values():
+        repo.grant_pull_push(project)
+        repo.grant(project, "ecr:DescribeImages", "ecr:DescribeImageScanFindings")
+    # Enhanced scan findings come from Inspector, which has no resource-level permissions.
+    project.add_to_role_policy(iam.PolicyStatement(
+        actions=["inspector2:ListFindings", "inspector2:ListCoverage"], resources=["*"],
+    ))
+    build.cosign_key.grant(project, "kms:Sign", "kms:GetPublicKey", "kms:DescribeKey")
+    return project
