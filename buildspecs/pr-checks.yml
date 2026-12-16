@@ -9,6 +9,8 @@ env:
     TRIVY_VERSION: "0.77.0"
     TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
     SEMGREP_VERSION: "1.189.0"
+    CFN_GUARD_VERSION: "3.4.0"
+    CFN_GUARD_SHA256: "5be26bbd2a6be7459e698baad25a0a1bf81359383387be4658a97cce64d1be2e"
 
 phases:
   install:
@@ -24,6 +26,9 @@ phases:
       - curl -sSfL -o /tmp/trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
       - echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum -c -
       - tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy
+      - curl -sSfL -o /tmp/cfn-guard.tgz "https://github.com/aws-cloudformation/cloudformation-guard/releases/download/${CFN_GUARD_VERSION}/cfn-guard-v3-x86_64-linux-latest.tar.gz"
+      - echo "${CFN_GUARD_SHA256}  /tmp/cfn-guard.tgz" | sha256sum -c -
+      - tar -xzf /tmp/cfn-guard.tgz -C /usr/local/bin --strip-components=1 cfn-guard-v3-x86_64-linux-latest/cfn-guard
       - pip install -q "semgrep==${SEMGREP_VERSION}"
 
   build:
@@ -32,5 +37,6 @@ phases:
       # PR with a flagged package never gets to install it.
       - make scan
       - python -m venv .venv
-      - for s in services/*/ infra/; do .venv/bin/pip install -q -r "$s/requirements-dev.txt" || exit 1; done
+      - for s in services/*/ infra/ scripts/; do .venv/bin/pip install -q -r "$s/requirements-dev.txt" || exit 1; done
+      - make iac
       - make test
