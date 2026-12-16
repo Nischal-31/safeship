@@ -8,6 +8,16 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Body, FastAPI, HTTPException
 
 app = FastAPI(title="safeship-api")
+
+
+# DEMO ONLY (branch demo/slow-api, never merged): a bad release that answers correctly but
+# slowly, so tests pass and only the p95 latency alarm can stop it during the canary.
+@app.middleware("http")
+async def slow(request, call_next):
+    import asyncio
+    if request.url.path not in ("/health", "/version"):
+        await asyncio.sleep(1.5)
+    return await call_next(request)
 log = logging.getLogger("api")
 VERSION = os.getenv("APP_VERSION", "dev")
 ORDERS_URL = os.getenv("ORDERS_URL", "http://orders:8000")
