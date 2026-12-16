@@ -92,37 +92,42 @@ Trade-offs:
 | Staging | DeployApi | CodeDeploy blue/green: starts the new `api` tasks behind the test listener (port 8080), then moves the production listener (port 80) to them |
 | Staging | DeployOrders, DeployNotifier | ECS rolling deployments with the circuit breaker, which rolls back failing tasks |
 | Staging | IntegrationTest | [`scripts/integration_test.py`](scripts/integration_test.py) waits until the ALB serves the new commit on `/version`, then checks health and an order round trip through all three services |
+| Production | Approve | Manual approval in the CodePipeline console; nothing in production changes until a person approves the release |
+| Production | VerifyAndPrepare, Deploy*, IntegrationTest | As in staging, against the production account. `api` goes out as a CodeDeploy canary: 10% of traffic for five minutes, then the rest |
 
-The staging environment (`SafeshipStaging`, in the staging account):
+Each environment (`SafeshipStaging` in the staging account, `SafeshipProduction` in the production account) is the same CDK stack:
 
 - **ECS on Fargate** across two Availability Zones, one task per service. `api` is behind a public ALB; `orders` and `notifier` are internal and found through Cloud Map (`orders.safeship.local`), and accept traffic only from `api`.
 - **Hardened tasks:** read-only root filesystem with a writable `/tmp` volume, non-root user, logs in CloudWatch for two weeks.
-- **Rollback:** CloudWatch alarms on the ALB's 5xx count and p95 latency are attached to the CodeDeploy deployment group, which rolls back on alarm or failure.
+- **Rollback:** CloudWatch alarms on the ALB's 5xx count and p95 latency are attached to the CodeDeploy deployment group, which rolls back on alarm or failure. In production this happens during the canary, while only 10% of traffic reaches the new tasks.
+- **Differences:** staging shifts `api` traffic all at once (`ECSAllAtOnce`) and its test listener (port 8080) is open; production uses `ECSCanary10Percent5Minutes` and its test listener accepts no traffic.
 - **X-Ray tracing:** the services run under OpenTelemetry auto-instrumentation (FastAPI requests, and `api`'s calls to `orders` and `notifier`), with X-Ray trace IDs. Each task has an AWS Distro for OpenTelemetry collector sidecar that listens on the task's loopback only and sends the traces to X-Ray; the task role may only write traces. The service map shows `api` calling `orders` and `notifier`. Health checks are not traced, and tracing is off under `docker compose`.
-- **Cross-account access:** the pipeline deploys by assuming `safeship-pipeline-deploy` in the staging account; reads use `safeship-pipeline-read`. Only roles from the `SafeshipPipeline` stack in the tooling account can assume them. Staging pulls images from the tooling account's ECR.
+- **Cross-account access:** the pipeline deploys by assuming `safeship-pipeline-deploy` in the environment's account; reads use `safeship-pipeline-read`. Only roles from the `SafeshipPipeline` stack in the tooling account can assume them. Both environments pull images from the tooling account's ECR.
 
-Deploy and remove (all CDK commands run as the tooling account, which staging trusts):
+Deploy and remove (all CDK commands run as the tooling account, which staging and production trust):
 
 ```bash
 make deploy-tooling    # GitHub connection, PR checks, build, pipeline
 make deploy-staging    # create or update staging
 make destroy-staging   # remove staging between sessions
+make deploy-production    # create or update production
+make destroy-production   # remove production between sessions
 ```
 
-`make destroy-staging` first removes the ALB's listeners ([`scripts/remove-listeners.sh`](scripts/remove-listeners.sh)): CodeDeploy swaps which target group each listener uses, so CloudFormation's delete order goes stale and it would otherwise try to delete a target group still in use.
+The destroy targets first remove the ALB's listeners ([`scripts/remove-listeners.sh`](scripts/remove-listeners.sh)): CodeDeploy swaps which target group each listener uses, so CloudFormation's delete order goes stale and it would otherwise try to delete a target group still in use.
 
-To bring staging back after a destroy, use the first-rollout order below, starting with `PIPELINE_STAGES= make deploy-tooling`. The pipeline's key and bucket policies name the old deploy role, and a recreated role is a new principal.
+To bring an environment back after a destroy, use the first-rollout order below, starting with `PIPELINE_STAGES= make deploy-tooling`. The pipeline's key and bucket policies name the old deploy role, and a recreated role is a new principal.
 
-First rollout on new accounts, in this order: `PIPELINE_STAGES= make deploy-tooling` (the pipeline without environments builds and signs the first images), set `bootstrapImageTag` in [`infra/cdk.json`](infra/cdk.json) to that commit, `make deploy-staging`, then `make deploy-tooling` again and release. The environment's deploy role must exist before the pipeline can name it, and the environment needs signed images first.
+First rollout on new accounts, in this order: `PIPELINE_STAGES= make deploy-tooling` (the pipeline without environments builds and signs the first images), set `bootstrapImageTag` in [`infra/cdk.json`](infra/cdk.json) to that commit, `make deploy-staging` and `make deploy-production`, then `make deploy-tooling` again and release. The environment's deploy role must exist before the pipeline can name it, and the environment needs signed images first.
 
 Trade-offs:
 
 - **No NAT gateway.** Tasks run in public subnets with public IPs to pull images, saving about $32 a month; their security groups accept traffic only from the ALB or `api`. Private subnets with a NAT gateway or VPC endpoints are the production-grade alternative.
 - **Only `api` is blue/green.** It is the public service the alarms watch. `orders` and `notifier` use ECS rolling deployments, so the internal services need no load balancer of their own.
 - **Starting images.** CDK starts a new environment with `bootstrapImageTag`; every release after that comes from the pipeline. CloudFormation cannot change the task definition of a service CodeDeploy runs, so the `api` service names its task family rather than a revision: a CDK change registers a new revision, and the next release builds on it.
-- **Public test listener.** Port 8080 is open like port 80. That is fine for staging; production in 1.5 restricts it.
+- **Public test listener in staging.** Port 8080 is open like port 80 so a release can be checked before traffic moves; production closes it.
 
-Cost while staging runs: about $1.50 a day (the ALB and three Fargate tasks). Run `make destroy-staging` after each session.
+Cost: about $1.50 a day per running environment (the ALB and three Fargate tasks), $3 with both. Run `make destroy-staging` and `make destroy-production` after each session.
 
 ## Local setup
 
@@ -144,5 +149,5 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.2 Pull request checks in CodeBuild
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
-- [ ] 1.5 Production canary and automatic rollback
+- [ ] 1.5 Production canary and automatic rollback (production, manual approval and canary with alarm rollback done; notifier Lambda canary, EventBridge to Slack and the rollback recording left)
 - [ ] 1.6 One-command deploy, demo, write-up
