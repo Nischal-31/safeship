@@ -48,3 +48,27 @@ def test_only_pipeline_roles_in_tooling_can_assume_deploy_role():
             "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::111111111111:role/SafeshipPipeline-*"}},
         })]},
     })
+
+
+def test_every_task_sends_traces_to_x_ray_through_a_loopback_collector():
+    t = template()
+    tasks = t.find_resources("AWS::ECS::TaskDefinition").values()
+    assert len(tasks) == 3
+    for td in tasks:
+        app, collector = td["Properties"]["ContainerDefinitions"]
+        env = {e["Name"]: e["Value"] for e in app["Environment"]}
+        assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4318"
+        assert collector["Name"] == "xray-collector" and collector["Essential"] is False
+        assert collector["ReadonlyRootFilesystem"] is True
+        assert "@sha256:" in collector["Image"]
+        config = collector["Environment"][0]["Value"]
+        assert "endpoint: 127.0.0.1:4318" in config and "awsxray" in config
+    t.has_resource_properties("AWS::IAM::Policy", {"PolicyDocument": {"Statement": Match.array_with([
+        Match.object_like({"Action": ["xray:PutTraceSegments", "xray:PutTelemetryRecords"]}),
+    ])}})
+
+
+def test_api_service_names_its_task_family_so_cdk_changes_reach_the_next_release():
+    template().has_resource_properties("AWS::ECS::Service", {
+        "ServiceName": "safeship-staging-api", "TaskDefinition": "safeship-staging-api",
+    })
