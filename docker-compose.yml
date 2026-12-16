@@ -1,0 +1,26 @@
+# Local run of the three services: docker compose up --build
+# Hardening mirrors what ECS (and Kyverno in Project 2) will enforce.
+x-service: &service
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 5s
+    retries: 5
+
+services:
+  api:
+    <<: *service
+    build: services/api
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      orders: {condition: service_healthy}
+      notifier: {condition: service_healthy}
+  orders:
+    <<: *service
+    build: services/orders
+  notifier:
+    <<: *service
+    build: services/notifier
