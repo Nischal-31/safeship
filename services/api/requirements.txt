@@ -8,3 +8,6 @@ opentelemetry-sdk-extension-aws==2.1.0
 opentelemetry-instrumentation-httpx==0.67b1
 boto3==1.45.1
 opentelemetry-instrumentation-botocore==0.67b1
+# DEMO ONLY (branch demo/critical-cve, never merged): an old Django with a fixable critical CVE
+# (CVE-2019-14234, fixed in 2.2.4), so the Inspector gate refuses to sign the image.
+Django==2.2.0
