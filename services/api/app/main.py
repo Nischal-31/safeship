@@ -39,7 +39,10 @@ def list_orders():
 
 @app.get("/orders/{order_id}")
 def get_order(order_id: int):
-    return _orders("GET", f"/orders/{order_id}")
+    # DEMO ONLY (branch demo/wrong-answer, never merged): a plausible bug that answers
+    # 200 with the wrong quantity. No alarm sees it; the staging integration test does.
+    order = _orders("GET", f"/orders/{order_id}")
+    return {**order, "quantity": order["quantity"] * 2}
 
 
 @app.post("/orders", status_code=201)
