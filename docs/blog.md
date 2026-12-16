@@ -21,9 +21,11 @@ A control you have never seen fail is a guess. So each one has a demonstration:
 
 - A `vulnerable-demo` pull request with a planted secret, an injectable query and an old dependency. Its check fails on Gitleaks, Semgrep and Trivy, and GitHub refuses the merge.
 - An unsigned image: `cosign verify` refuses it with "no signatures found".
-- A slow release (`demo/slow-api`): every answer is right, so the tests pass. In production the 10% canary pushes p95 latency over a second, the alarm fires, and CodeDeploy moves all traffic back before the canary ends.
+- A slow release (`demo/slow-api`): every answer is right, so every test passes and staging accepts it. In production the 10% canary pushed p95 latency over a second. The latency alarm fired about eight minutes after approval, and CodeDeploy moved all traffic back to the old tasks in four seconds. Under steady load, not one request failed.
 
 One control fired before I meant it to. The first notifier release failed in staging because the pre-traffic hook read its target version from `GetDeployment`, which does not return the AppSpec content. The hook failed, so CodeDeploy rolled back and the release stopped. That was the hook's own bug, but the safety net it sits in did exactly its job.
+
+The first run of the slow-release demo taught me more than the second. It was rolled back, but by the wrong alarm: 5xx, not latency. api had returned 502 on 10 of several thousand requests while the pipeline replaced the single orders task, because api's pooled connections and cached DNS still pointed at a task that was going away. That gap was in every release; it only showed up because the demo put steady load on production. Three small changes closed it: orders starts its new task before stopping the old one, its DNS record lives ten seconds, and api retries connections that never reached orders. The second run was rolled back by the latency alarm alone, with no failed request.
 
 ## Things AWS does not tell you up front
 
