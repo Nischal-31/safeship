@@ -308,9 +308,7 @@ class AppEnvStack(Stack):
         )
         notifier.grant_invoke(hook)
         hook.add_to_role_policy(iam.PolicyStatement(
-            actions=["codedeploy:GetDeployment"],
-            resources=[f"arn:aws:codedeploy:{self.region}:{self.account}:deploymentgroup:"
-                       f"safeship-notifier/safeship-notifier-{stage}"],
+            actions=["lambda:ListVersionsByFunction"], resources=[notifier.function_arn],
         ))
         codedeploy.LambdaDeploymentGroup(
             self, "NotifierDeploymentGroup",

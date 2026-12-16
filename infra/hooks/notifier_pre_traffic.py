@@ -11,9 +11,16 @@ import boto3
 TEST_ORDER = {"id": 0, "item": "pre-traffic-check", "quantity": 1}
 
 
-def target_version(appspec_content: str) -> str:
-    resource = next(iter(json.loads(appspec_content)["Resources"][0].values()))
-    return str(resource["Properties"]["TargetVersion"])
+def target_version(versions: list[str]) -> str:
+    # The newest published version: both deploy paths (scripts/deploy_lambda.py and a CDK
+    # alias update) publish it just before starting the deployment. GetDeployment does not
+    # return the AppSpec content, so it cannot be read from there.
+    return str(max(int(v) for v in versions if v != "$LATEST"))
+
+
+def published_versions(lam, function: str) -> list[str]:
+    pages = lam.get_paginator("list_versions_by_function").paginate(FunctionName=function)
+    return [v["Version"] for page in pages for v in page["Versions"]]
 
 
 def healthy(response: dict) -> bool:
@@ -23,15 +30,13 @@ def healthy(response: dict) -> bool:
 
 
 def handler(event, _context):
-    codedeploy = boto3.client("codedeploy")
+    codedeploy, lam = boto3.client("codedeploy"), boto3.client("lambda")
     deployment_id = event["DeploymentId"]
+    function = os.environ["FUNCTION_NAME"]
     status = "Failed"
     try:
-        revision = codedeploy.get_deployment(deploymentId=deployment_id)["deploymentInfo"]["revision"]
-        version = target_version(revision["appSpecContent"]["content"])
-        response = boto3.client("lambda").invoke(
-            FunctionName=os.environ["FUNCTION_NAME"], Qualifier=version, Payload=json.dumps(TEST_ORDER).encode(),
-        )
+        version = target_version(published_versions(lam, function))
+        response = lam.invoke(FunctionName=function, Qualifier=version, Payload=json.dumps(TEST_ORDER).encode())
         if healthy(response):
             status = "Succeeded"
         print(json.dumps({"deployment": deployment_id, "version": version, "status": status}))
