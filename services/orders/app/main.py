@@ -6,6 +6,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 DB_PATH = os.getenv("DB_PATH", "/tmp/orders.db")
+# DEMO ONLY: a fake hard-coded credential for gitleaks to catch. Not a real key.
+payment_api_key = "ggo5enUhgELHa0p5G0QjHWu2E9sLtgBBKNmixDon"
 
 
 class OrderIn(BaseModel):
@@ -54,7 +56,7 @@ def get_order(order_id: int) -> dict:
 
 @app.post("/orders", status_code=201)
 def create_order(order: OrderIn) -> dict:
-    # Parameterised query; the vulnerable-demo branch swaps this for string formatting.
+    # DEMO ONLY: SQL built with an f-string, open to SQL injection, for Semgrep to catch.
     with closing(db()) as conn, conn:
-        cur = conn.execute("INSERT INTO orders (item, quantity) VALUES (?, ?)", (order.item, order.quantity))
+        cur = conn.execute(f"INSERT INTO orders (item, quantity) VALUES ('{order.item}', {order.quantity})")
     return {"id": cur.lastrowid, **order.model_dump()}
