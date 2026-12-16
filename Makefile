@@ -52,7 +52,10 @@ deploy-tooling: ## Deploy the tooling stacks; on a first rollout run with PIPELI
 deploy-staging: ## Create or update the staging environment
 	$(CDK) deploy --require-approval never --exclusively SafeshipStaging
 
+# CodeDeploy swaps which target group each listener forwards to, so CloudFormation can try
+# to delete a target group a listener still uses. Removing the listeners first avoids that.
 destroy-staging: ## Destroy the staging environment (stops its hourly cost)
+	./scripts/remove-listeners.sh safeship-staging safeship-staging
 	$(CDK) destroy --force SafeshipStaging
 
 up: ## Deploy the pipeline and stacks (Phase 1.6)
