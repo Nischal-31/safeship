@@ -14,6 +14,10 @@ region = ctx("region")
 # Account IDs come from the environment (make sets them from the SSO profiles), not the repo.
 tooling_account = os.environ["CDK_DEFAULT_ACCOUNT"]
 environments = {"staging": os.environ["STAGING_ACCOUNT"]}
+# Environments the pipeline deploys to. Empty on a first rollout: the pipeline must build
+# signed images before an environment can start, and an environment must exist (its deploy
+# role) before the pipeline can reference it. See make up.
+pipeline_stages = [s for s in os.environ.get("PIPELINE_STAGES", ",".join(environments)).split(",") if s]
 tooling = cdk.Environment(account=tooling_account, region=region)
 
 connection = GithubConnectionStack(app, "SafeshipGithubConnection", env=tooling)
@@ -41,7 +45,7 @@ PipelineStack(
     github_repo=ctx("githubRepo"),
     build=build,
     codeartifact=pr_checks.codeartifact,
-    environments=environments,
+    environments={s: environments[s] for s in pipeline_stages},
 )
 for stage, account in environments.items():
     AppEnvStack(

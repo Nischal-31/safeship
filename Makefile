@@ -46,7 +46,7 @@ bootstrap: ## cdk bootstrap the 3 accounts; staging and production trust the too
 	    aws://$$(aws sts get-caller-identity --profile safeship-$$env --query Account --output text)/$(REGION) || exit 1; \
 	done
 
-deploy-tooling: ## Deploy the tooling account stacks: GitHub connection, PR checks, build, pipeline
+deploy-tooling: ## Deploy the tooling stacks; on a first rollout run with PIPELINE_STAGES= (no environments yet)
 	$(CDK) deploy --require-approval never SafeshipGithubConnection SafeshipPrChecks SafeshipBuild SafeshipPipeline
 
 deploy-staging: ## Create or update the staging environment
