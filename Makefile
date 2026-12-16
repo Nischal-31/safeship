@@ -16,11 +16,13 @@ venv: ## Create .venv with every service's dev dependencies
 test: ## Run the unit tests of each service and the CDK app
 	for s in services/*/ infra/; do (cd $$s && $(CURDIR)/.venv/bin/pytest -q) || exit 1; done
 
-scan: ## Run the local security scans (secrets, SAST, dependencies)
-	gitleaks git --redact --no-banner
-	semgrep scan --config p/python --config policies/semgrep --exclude policies/semgrep --error --quiet --metrics off
-	semgrep --test --quiet policies/semgrep
-	trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 .
+scan: ## Run the local security scans (secrets, SAST, dependencies); every scan runs, then any failure fails
+	@failed=""; \
+	gitleaks git --log-opts=HEAD --redact --no-banner || failed="$$failed gitleaks"; \
+	semgrep scan --config p/python --config policies/semgrep --exclude policies/semgrep --error --quiet --metrics off || failed="$$failed semgrep"; \
+	semgrep --test --quiet policies/semgrep || failed="$$failed semgrep-rule-tests"; \
+	trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 . || failed="$$failed trivy"; \
+	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; echo "All scans passed"
 
 accounts: ## Create the tooling, staging and production accounts (needs EMAIL_BASE)
 	./scripts/create-accounts.sh
