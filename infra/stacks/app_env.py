@@ -24,12 +24,15 @@ COLLECTOR_IMAGE = (
 
 
 class AppEnvStack(Stack):
-    """One application environment (staging; production in 1.5) in its own account.
+    """One application environment (staging or production) in its own account.
 
     The three services run on ECS Fargate. api sits behind a public ALB and is released
     by CodeDeploy blue/green; orders and notifier are internal (Cloud Map DNS) and use
     ECS rolling deployments with the circuit breaker. Images come from the tooling
     account's ECR; the pipeline replaces them on every release.
+
+    Staging shifts api traffic all at once and leaves the test listener open for checks.
+    Production shifts 10% for five minutes first, and its test listener accepts nothing.
     """
 
     def __init__(
@@ -44,6 +47,7 @@ class AppEnvStack(Stack):
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
         name = f"safeship-{stage}"
+        production = stage == "production"
 
         # Public subnets only, no NAT gateway (about $32 a month): tasks get public IPs to
         # pull images, and their security groups accept traffic only from the ALB or api.
@@ -73,7 +77,7 @@ class AppEnvStack(Stack):
         blue, green = target_groups
         # CodeDeploy shifts the production listener to the new task set; it can be tested on 8080 first.
         prod_listener = alb.add_listener("Prod", port=80, default_target_groups=[blue])
-        test_listener = alb.add_listener("Test", port=8080, default_target_groups=[green])
+        test_listener = alb.add_listener("Test", port=8080, default_target_groups=[green], open=not production)
 
         services: dict[str, ecs.FargateService] = {}
         for svc in SERVICES:
@@ -182,7 +186,11 @@ class AppEnvStack(Stack):
                 listener=prod_listener, test_listener=test_listener,
                 termination_wait_time=Duration.minutes(1),
             ),
-            deployment_config=codedeploy.EcsDeploymentConfig.ALL_AT_ONCE,
+            # The alarms below roll the canary back if the new tasks raise 5xx or p95 latency.
+            deployment_config=(
+                codedeploy.EcsDeploymentConfig.CANARY_10_PERCENT_5_MINUTES if production
+                else codedeploy.EcsDeploymentConfig.ALL_AT_ONCE
+            ),
             alarms=[five_xx, latency],
             auto_rollback=codedeploy.AutoRollbackConfig(
                 failed_deployment=True, stopped_deployment=True, deployment_in_alarm=True,

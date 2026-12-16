@@ -86,6 +86,9 @@ class PipelineStack(Stack):
             self, f"{title}DeployRole", f"arn:aws:iam::{account}:role/{DEPLOY_ROLE}", mutable=False,
         )
         commit = codebuild.BuildEnvironmentVariable(value=source.variables.commit_id)
+        # Production starts with a person's approval; everything else runs after it.
+        approval = stage == "production"
+        first = 2 if approval else 1
         outputs = {svc: codepipeline.Artifact(f"{svc.capitalize()}{title}") for svc in ("api", "orders", "notifier")}
 
         prepare = self._project(f"Prepare{title}", f"safeship-prepare-{stage}", stage, read_role_arn, {
@@ -143,7 +146,7 @@ class PipelineStack(Stack):
             deployment_group_name=f"safeship-api-{stage}",
         )
         deploys = [actions.CodeDeployEcsDeployAction(
-            action_name="DeployApi", deployment_group=dg, role=deploy_role, run_order=2,
+            action_name="DeployApi", deployment_group=dg, role=deploy_role, run_order=first + 1,
             task_definition_template_file=outputs["api"].at_path("taskdef.json"),
             app_spec_template_file=outputs["api"].at_path("appspec.yaml"),
             container_image_inputs=[actions.CodeDeployEcsContainerImageInput(
@@ -152,7 +155,7 @@ class PipelineStack(Stack):
         )]
         for svc in ("orders", "notifier"):
             deploys.append(actions.EcsDeployAction(
-                action_name=f"Deploy{svc.capitalize()}", role=deploy_role, run_order=2,
+                action_name=f"Deploy{svc.capitalize()}", role=deploy_role, run_order=first + 1,
                 service=ecs.BaseService.from_service_arn_with_cluster(
                     self, f"{title}{svc.capitalize()}Service",
                     f"arn:aws:ecs:{self.region}:{account}:service/safeship-{stage}/safeship-{stage}-{svc}",
@@ -160,18 +163,24 @@ class PipelineStack(Stack):
                 input=outputs[svc], deployment_timeout=Duration.minutes(15),
             ))
 
-        pipeline.add_stage(stage_name=title, actions=[
+        stage_actions = [
             actions.CodeBuildAction(
                 action_name="VerifyAndPrepare", project=prepare, input=source_output,
-                extra_inputs=[build_output], outputs=list(outputs.values()), run_order=1,
+                extra_inputs=[build_output], outputs=list(outputs.values()), run_order=first,
                 environment_variables={"VERSION": commit},
             ),
             *deploys,
             actions.CodeBuildAction(
-                action_name="IntegrationTest", project=integration, input=source_output, run_order=3,
+                action_name="IntegrationTest", project=integration, input=source_output, run_order=first + 2,
                 environment_variables={"VERSION": commit},
             ),
-        ])
+        ]
+        if approval:
+            stage_actions.insert(0, actions.ManualApprovalAction(
+                action_name="Approve", run_order=1,
+                additional_information=f"Release {source.variables.commit_id} to production.",
+            ))
+        pipeline.add_stage(stage_name=title, actions=stage_actions)
 
     def _project(self, construct_id, name, stage, read_role_arn, spec) -> codebuild.PipelineProject:
         project = codebuild.PipelineProject(

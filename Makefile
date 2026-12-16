@@ -1,4 +1,4 @@
-.PHONY: help hooks venv test scan iac accounts bootstrap deploy-tooling deploy-staging destroy-staging up down
+.PHONY: help hooks venv test scan iac accounts bootstrap deploy-tooling deploy-staging destroy-staging deploy-production destroy-production up down
 
 REGION ?= us-east-1
 account = $(shell aws sts get-caller-identity --profile safeship-$(1) --query Account --output text)
@@ -57,6 +57,13 @@ deploy-staging: ## Create or update the staging environment
 destroy-staging: ## Destroy the staging environment (stops its hourly cost)
 	./scripts/remove-listeners.sh safeship-staging safeship-staging
 	$(CDK) destroy --force SafeshipStaging
+
+deploy-production: ## Create or update the production environment
+	$(CDK) deploy --require-approval never --exclusively SafeshipProduction
+
+destroy-production: ## Destroy the production environment (stops its hourly cost)
+	./scripts/remove-listeners.sh safeship-prod safeship-production
+	$(CDK) destroy --force SafeshipProduction
 
 up: ## Deploy the pipeline and stacks (Phase 1.6)
 	@echo "Not built yet"; exit 1
