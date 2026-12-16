@@ -16,6 +16,11 @@ PIPELINE_ROLE_PATTERN = "arn:aws:iam::{account}:role/SafeshipPipeline-*"
 # Names the pipeline in the tooling account uses to find this environment.
 DEPLOY_ROLE = "safeship-pipeline-deploy"
 READ_ROLE = "safeship-pipeline-read"
+# AWS Distro for OpenTelemetry collector: takes the services' traces and sends them to X-Ray.
+COLLECTOR_IMAGE = (
+    "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"
+    "@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d"
+)
 
 
 class AppEnvStack(Stack):
@@ -81,9 +86,17 @@ class AppEnvStack(Stack):
                 self, f"{svc.capitalize()}Task", family=f"{name}-{svc}", cpu=256, memory_limit_mib=512,
             )
             task.add_volume(name="tmp")  # the only writable path; the root filesystem is read-only
-            environment = {}
+            log_group = logs.LogGroup(
+                self, f"{svc.capitalize()}Logs", log_group_name=f"/safeship/{stage}/{svc}",
+                retention=logs.RetentionDays.TWO_WEEKS, removal_policy=RemovalPolicy.DESTROY,
+            )
+            environment = {
+                "OTEL_SERVICE_NAME": f"safeship-{svc}",
+                "OTEL_TRACES_EXPORTER": "otlp_proto_http",
+                "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318",
+            }
             if svc == "api":
-                environment = {
+                environment |= {
                     "ORDERS_URL": f"http://orders.safeship.local:{PORT}",
                     "NOTIFIER_URL": f"http://notifier.safeship.local:{PORT}",
                 }
@@ -94,19 +107,26 @@ class AppEnvStack(Stack):
                 port_mappings=[ecs.PortMapping(container_port=PORT)],
                 readonly_root_filesystem=True,
                 environment=environment,
-                logging=ecs.LogDrivers.aws_logs(
-                    stream_prefix=svc,
-                    log_group=logs.LogGroup(
-                        self, f"{svc.capitalize()}Logs", log_group_name=f"/safeship/{stage}/{svc}",
-                        retention=logs.RetentionDays.TWO_WEEKS, removal_policy=RemovalPolicy.DESTROY,
-                    ),
-                ),
+                logging=ecs.LogDrivers.aws_logs(stream_prefix=svc, log_group=log_group),
                 health_check=ecs.HealthCheck(command=[
                     "CMD", "python", "-c",
                     f"import urllib.request; urllib.request.urlopen('http://localhost:{PORT}/health')",
                 ]),
             )
             container.add_mount_points(ecs.MountPoint(container_path="/tmp", source_volume="tmp", read_only=False))
+            # Tracing is best effort: the app keeps serving if the collector stops. It listens
+            # on the task's loopback only, so nothing outside the task can send it spans.
+            task.add_container(
+                "xray-collector",
+                image=ecs.ContainerImage.from_registry(COLLECTOR_IMAGE),
+                essential=False, readonly_root_filesystem=True, memory_reservation_mib=64,
+                environment={"AOT_CONFIG_CONTENT": self._collector_config()},
+                logging=ecs.LogDrivers.aws_logs(stream_prefix="xray-collector", log_group=log_group),
+            )
+            task.add_to_task_role_policy(iam.PolicyStatement(
+                actions=["xray:PutTraceSegments", "xray:PutTelemetryRecords"],
+                resources=["*"],  # X-Ray has no resource-level permissions for these
+            ))
 
             common = dict(
                 service_name=f"{name}-{svc}", cluster=cluster, task_definition=task, desired_count=1,
@@ -118,6 +138,12 @@ class AppEnvStack(Stack):
                     deployment_controller=ecs.DeploymentController(type=ecs.DeploymentControllerType.CODE_DEPLOY),
                     health_check_grace_period=Duration.seconds(30),
                 )
+                # CloudFormation cannot change the task definition of a CodeDeploy-run service.
+                # The family name (its latest revision at creation) never changes, so editing
+                # the task definition here only registers a new revision; the next release
+                # builds on it (scripts/prepare_deploy.py).
+                service.node.default_child.add_property_override("TaskDefinition", task.family)
+                service.node.add_dependency(task)
                 service.attach_to_application_target_group(blue)
             else:
                 service = ecs.FargateService(
@@ -208,12 +234,29 @@ class AppEnvStack(Stack):
             conditions={"ForAnyValue:StringEquals": {"kms:ResourceAliases": "alias/safeship-pipeline"}},
         ))
 
-        # Read-only: lets the pipeline read the running api task definition and find the ALB.
+        # Read-only: lets the pipeline read the api task definition and find the ALB.
         read_role = iam.Role(self, "PipelineReadRole", role_name=READ_ROLE, assumed_by=pipeline_principal)
         read_role.add_to_policy(iam.PolicyStatement(
             actions=["ecs:DescribeTaskDefinition", "elasticloadbalancing:DescribeLoadBalancers"],
             resources=["*"],  # no resource-level permissions for these
         ))
-        read_role.add_to_policy(iam.PolicyStatement(
-            actions=["ecs:DescribeServices"], resources=[services["api"].service_arn],
-        ))
+
+    def _collector_config(self) -> str:
+        return (
+            "receivers:\n"
+            "  otlp:\n"
+            "    protocols:\n"
+            "      http:\n"
+            "        endpoint: 127.0.0.1:4318\n"
+            "processors:\n"
+            "  batch: {}\n"
+            "exporters:\n"
+            "  awsxray:\n"
+            f"    region: {self.region}\n"
+            "service:\n"
+            "  pipelines:\n"
+            "    traces:\n"
+            "      receivers: [otlp]\n"
+            "      processors: [batch]\n"
+            "      exporters: [awsxray]\n"
+        )

@@ -41,6 +41,14 @@ def test_task_definition_template_needs_the_container():
         prep.task_definition_template(json.loads(json.dumps(CURRENT)), "web", "abc")
 
 
+def test_current_task_definition_is_the_latest_revision_of_the_family():
+    class Ecs:
+        def describe_task_definition(self, taskDefinition):
+            assert taskDefinition == "safeship-staging-api"
+            return {"taskDefinition": CURRENT}
+    assert prep.current_task_definition(Ecs(), "staging") is CURRENT
+
+
 def test_write_produces_codedeploy_and_ecs_inputs(tmp_path):
     images = prep.parse_images(IMAGES)
     prep.write(tmp_path, images, {"family": "f"})

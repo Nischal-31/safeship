@@ -6,8 +6,9 @@ out/api/       taskdef.json, appspec.yaml, imageDetail.json  (CodeDeploy blue/gr
 out/orders/    imagedefinitions.json                        (ECS rolling)
 out/notifier/  imagedefinitions.json
 
-The api task definition is the one the service runs now, read through the environment's
-read-only role, with the image replaced by CodeDeploy's placeholder and APP_VERSION set.
+The api task definition is the latest revision of its family (CDK registers a new one
+whenever the stack changes it), read through the environment's read-only role, with the
+image replaced by CodeDeploy's placeholder and APP_VERSION set.
 """
 import argparse
 import json
@@ -61,9 +62,8 @@ def appspec(container: str) -> str:
 
 
 def current_task_definition(ecs, stage: str) -> dict:
-    cluster = f"safeship-{stage}"
-    service = ecs.describe_services(cluster=cluster, services=[f"{cluster}-api"])["services"][0]
-    return ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+    # A family name resolves to its latest ACTIVE revision.
+    return ecs.describe_task_definition(taskDefinition=f"safeship-{stage}-api")["taskDefinition"]
 
 
 def assumed_session(role_arn: str) -> boto3.Session:

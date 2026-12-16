@@ -13,5 +13,9 @@ COPY app/ app/
 VOLUME ["/tmp"]
 USER 10001:10001
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1
+# OpenTelemetry traces, off unless the environment sets an exporter (ECS sends them to the
+# X-Ray collector sidecar). X-Ray-format trace IDs; health checks are not traced.
+ENV OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
+    OTEL_PYTHON_ID_GENERATOR=xray OTEL_PYTHON_FASTAPI_EXCLUDED_URLS=health
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["opentelemetry-instrument", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
