@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+# CDK
+cdk.out/
+infra/cdk.context.json
+# Build artifacts
+sbom*.json
+*.sarif
+# Secrets / local
+.env
+.env.*
+!.env.example
+*.pem
+.aws/
+# Editors
+.vscode/
+.idea/
+.DS_Store
