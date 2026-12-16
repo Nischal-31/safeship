@@ -23,7 +23,8 @@ class PipelineStack(Stack):
     """CodePipeline V2 in the tooling account: source, build and sign, then each environment.
 
     Per environment: verify every image's Cosign signature and prepare the deploy inputs,
-    deploy (api by CodeDeploy blue/green, orders and notifier by ECS rolling), then run
+    deploy (api by CodeDeploy blue/green, orders by ECS rolling, the notifier Lambda by a
+    CodeDeploy alias shift run from CodeBuild in the target account), then run
     integration tests against the environment's ALB. Deploy actions assume a role in the
     target account; nothing else in tooling can deploy there.
     """
@@ -82,14 +83,13 @@ class PipelineStack(Stack):
     def _add_environment(self, pipeline, stage, account, source, source_output, build_output) -> None:
         title = stage.capitalize()
         read_role_arn = f"arn:aws:iam::{account}:role/{READ_ROLE}"
-        deploy_role = iam.Role.from_role_arn(
-            self, f"{title}DeployRole", f"arn:aws:iam::{account}:role/{DEPLOY_ROLE}", mutable=False,
-        )
+        deploy_role_arn = f"arn:aws:iam::{account}:role/{DEPLOY_ROLE}"
+        deploy_role = iam.Role.from_role_arn(self, f"{title}DeployRole", deploy_role_arn, mutable=False)
         commit = codebuild.BuildEnvironmentVariable(value=source.variables.commit_id)
         # Production starts with a person's approval; everything else runs after it.
         approval = stage == "production"
         first = 2 if approval else 1
-        outputs = {svc: codepipeline.Artifact(f"{svc.capitalize()}{title}") for svc in ("api", "orders", "notifier")}
+        outputs = {svc: codepipeline.Artifact(f"{svc.capitalize()}{title}") for svc in ("api", "orders")}
 
         prepare = self._project(f"Prepare{title}", f"safeship-prepare-{stage}", stage, read_role_arn, {
             "version": "0.2",
@@ -116,7 +116,6 @@ class PipelineStack(Stack):
             "artifacts": {"secondary-artifacts": {
                 outputs["api"].artifact_name: {"base-directory": "out/api", "files": ["**/*"]},
                 outputs["orders"].artifact_name: {"base-directory": "out/orders", "files": ["**/*"]},
-                outputs["notifier"].artifact_name: {"base-directory": "out/notifier", "files": ["**/*"]},
             }},
         })
         for repo in self._repositories.values():
@@ -153,15 +152,34 @@ class PipelineStack(Stack):
                 input=outputs["api"], task_definition_placeholder="IMAGE1_NAME",
             )],
         )]
-        for svc in ("orders", "notifier"):
-            deploys.append(actions.EcsDeployAction(
-                action_name=f"Deploy{svc.capitalize()}", role=deploy_role, run_order=first + 1,
-                service=ecs.BaseService.from_service_arn_with_cluster(
-                    self, f"{title}{svc.capitalize()}Service",
-                    f"arn:aws:ecs:{self.region}:{account}:service/safeship-{stage}/safeship-{stage}-{svc}",
-                ),
-                input=outputs[svc], deployment_timeout=Duration.minutes(15),
-            ))
+        deploys.append(actions.EcsDeployAction(
+            action_name="DeployOrders", role=deploy_role, run_order=first + 1,
+            service=ecs.BaseService.from_service_arn_with_cluster(
+                self, f"{title}OrdersService",
+                f"arn:aws:ecs:{self.region}:{account}:service/safeship-{stage}/safeship-{stage}-orders",
+            ),
+            input=outputs["orders"], deployment_timeout=Duration.minutes(15),
+        ))
+        deploy_notifier = self._project(f"DeployNotifier{title}", f"safeship-deploy-notifier-{stage}", stage, read_role_arn, {
+            "version": "0.2",
+            "phases": {
+                "install": {"runtime-versions": {"python": "3.13"}, "commands": [
+                    'aws codeartifact login --tool pip --domain "$CODEARTIFACT_DOMAIN" '
+                    '--domain-owner "$CODEARTIFACT_OWNER" --repository "$CODEARTIFACT_REPO"',
+                    "pip install -q -r scripts/requirements.txt",
+                ]},
+                "build": {"commands": [
+                    'python scripts/deploy_lambda.py --stage "$STAGE" '
+                    '--images "$CODEBUILD_SRC_DIR_Build/images.txt" --role-arn "$DEPLOY_ROLE_ARN"',
+                ]},
+            },
+        })
+        deploy_notifier.add_to_role_policy(iam.PolicyStatement(actions=["sts:AssumeRole"], resources=[deploy_role_arn]))
+        deploys.append(actions.CodeBuildAction(
+            action_name="DeployNotifier", project=deploy_notifier, input=source_output,
+            extra_inputs=[build_output], run_order=first + 1,
+            environment_variables={"DEPLOY_ROLE_ARN": codebuild.BuildEnvironmentVariable(value=deploy_role_arn)},
+        ))
 
         stage_actions = [
             actions.CodeBuildAction(
@@ -194,7 +212,7 @@ class PipelineStack(Stack):
                     "READ_ROLE_ARN": codebuild.BuildEnvironmentVariable(value=read_role_arn),
                 },
             ),
-            timeout=Duration.minutes(20),
+            timeout=Duration.minutes(30),  # the notifier canary takes five minutes plus checks
             logging=codebuild.LoggingOptions(cloud_watch=codebuild.CloudWatchLoggingOptions(
                 log_group=logs.LogGroup(
                     self, f"{construct_id}Logs", retention=logs.RetentionDays.ONE_MONTH,

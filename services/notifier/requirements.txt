@@ -4,3 +4,4 @@ opentelemetry-distro==0.67b1
 opentelemetry-exporter-otlp-proto-http==1.46.1
 opentelemetry-instrumentation-fastapi==0.67b1
 opentelemetry-sdk-extension-aws==2.1.0
+awslambdaric==4.2.3

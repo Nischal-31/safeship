@@ -53,7 +53,7 @@ def test_only_pipeline_roles_in_tooling_can_assume_deploy_role():
 def test_every_task_sends_traces_to_x_ray_through_a_loopback_collector():
     t = template()
     tasks = t.find_resources("AWS::ECS::TaskDefinition").values()
-    assert len(tasks) == 3
+    assert len(tasks) == 2
     for td in tasks:
         app, collector = td["Properties"]["ContainerDefinitions"]
         env = {e["Name"]: e["Value"] for e in app["Environment"]}
@@ -99,3 +99,32 @@ def test_production_test_listener_accepts_no_traffic():
         rules = [r for g in groups for r in g["Properties"].get("SecurityGroupIngress", [])]
         return any(r.get("FromPort") == 8080 for r in rules)
     assert test_port_open(template()) and not test_port_open(production())
+
+
+def test_notifier_is_a_lambda_from_the_signed_image_shifted_by_codedeploy():
+    t = production()
+    t.has_resource_properties("AWS::Lambda::Function", {
+        "FunctionName": "safeship-production-notifier", "PackageType": "Image",
+        "ImageConfig": {"EntryPoint": ["python", "-m", "awslambdaric"], "Command": ["app.main.handler"],
+                        "WorkingDirectory": "/app"},
+        "TracingConfig": {"Mode": "Active"},
+    })
+    assert "safeship-production-notifier" not in str(t.find_resources("AWS::ECS::Service"))
+    t.has_resource_properties("AWS::Lambda::Alias", {"Name": "live"})
+    t.has_resource_properties("AWS::CodeDeploy::DeploymentGroup", {
+        "DeploymentGroupName": "safeship-notifier-production",
+        "DeploymentConfigName": "CodeDeployDefault.LambdaCanary10Percent5Minutes",
+        "AlarmConfiguration": Match.object_like({"Enabled": True}),
+        "AutoRollbackConfiguration": {"Enabled": True, "Events": Match.array_with(["DEPLOYMENT_STOP_ON_ALARM"])},
+    })
+    template().has_resource_properties("AWS::CodeDeploy::DeploymentGroup", {
+        "DeploymentGroupName": "safeship-notifier-staging",
+        "DeploymentConfigName": "CodeDeployDefault.LambdaAllAtOnce",
+    })
+
+
+def test_api_invokes_the_notifier_live_alias():
+    api = next(td for td in template().find_resources("AWS::ECS::TaskDefinition").values()
+               if td["Properties"]["Family"] == "safeship-staging-api")
+    env = {e["Name"]: e["Value"] for e in api["Properties"]["ContainerDefinitions"][0]["Environment"]}
+    assert "NotifierLive" in str(env["NOTIFIER_FUNCTION"]) and "NOTIFIER_URL" not in env

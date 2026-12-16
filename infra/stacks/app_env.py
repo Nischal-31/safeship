@@ -5,13 +5,16 @@ from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_ecr as ecr
 from aws_cdk import aws_ecs as ecs
 from aws_cdk import aws_elasticloadbalancingv2 as elbv2
+from pathlib import Path
+
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from constructs import Construct
 
-from stacks.build import SERVICES
-
 PORT = 8000
+ECS_SERVICES = ("api", "orders")  # notifier runs as a Lambda function
+HOOKS = Path(__file__).resolve().parent.parent / "hooks"
 PIPELINE_ROLE_PATTERN = "arn:aws:iam::{account}:role/SafeshipPipeline-*"
 # Names the pipeline in the tooling account uses to find this environment.
 DEPLOY_ROLE = "safeship-pipeline-deploy"
@@ -26,13 +29,15 @@ COLLECTOR_IMAGE = (
 class AppEnvStack(Stack):
     """One application environment (staging or production) in its own account.
 
-    The three services run on ECS Fargate. api sits behind a public ALB and is released
-    by CodeDeploy blue/green; orders and notifier are internal (Cloud Map DNS) and use
-    ECS rolling deployments with the circuit breaker. Images come from the tooling
-    account's ECR; the pipeline replaces them on every release.
+    api and orders run on ECS Fargate. api sits behind a public ALB and is released by
+    CodeDeploy blue/green; orders is internal (Cloud Map DNS) and uses an ECS rolling
+    deployment with the circuit breaker. notifier is a Lambda function that api invokes
+    through its "live" alias, which CodeDeploy shifts after a pre-traffic check. Images
+    come from the tooling account's ECR; the pipeline replaces them on every release.
 
     Staging shifts api traffic all at once and leaves the test listener open for checks.
-    Production shifts 10% for five minutes first, and its test listener accepts nothing.
+    Production shifts 10% for five minutes first (api and notifier), and its test
+    listener accepts nothing.
     """
 
     def __init__(
@@ -79,13 +84,19 @@ class AppEnvStack(Stack):
         prod_listener = alb.add_listener("Prod", port=80, default_target_groups=[blue])
         test_listener = alb.add_listener("Test", port=8080, default_target_groups=[green], open=not production)
 
-        services: dict[str, ecs.FargateService] = {}
-        for svc in SERVICES:
-            repo = ecr.Repository.from_repository_attributes(
+        repos = {
+            svc: ecr.Repository.from_repository_attributes(
                 self, f"{svc.capitalize()}Repo",
                 repository_arn=f"arn:aws:ecr:{self.region}:{tooling_account}:repository/safeship/{svc}",
                 repository_name=f"safeship/{svc}",
             )
+            for svc in (*ECS_SERVICES, "notifier")
+        }
+        notifier, notifier_live = self._notifier(name, stage, repos["notifier"], bootstrap_image_tag, production)
+
+        services: dict[str, ecs.FargateService] = {}
+        for svc in ECS_SERVICES:
+            repo = repos[svc]
             task = ecs.FargateTaskDefinition(
                 self, f"{svc.capitalize()}Task", family=f"{name}-{svc}", cpu=256, memory_limit_mib=512,
             )
@@ -102,7 +113,7 @@ class AppEnvStack(Stack):
             if svc == "api":
                 environment |= {
                     "ORDERS_URL": f"http://orders.safeship.local:{PORT}",
-                    "NOTIFIER_URL": f"http://notifier.safeship.local:{PORT}",
+                    "NOTIFIER_FUNCTION": notifier_live.function_arn,
                 }
             container = task.add_container(
                 svc,
@@ -156,8 +167,8 @@ class AppEnvStack(Stack):
                     cloud_map_options=ecs.CloudMapOptions(name=svc, container_port=PORT),
                 )
             services[svc] = service
-        for svc in ("orders", "notifier"):
-            services[svc].connections.allow_from(services["api"], ec2.Port.tcp(PORT))
+        services["orders"].connections.allow_from(services["api"], ec2.Port.tcp(PORT))
+        notifier_live.grant_invoke(services["api"].task_definition.task_role)
 
         # Alarms that roll a CodeDeploy release back.
         five_xx = cloudwatch.Alarm(
@@ -225,11 +236,22 @@ class AppEnvStack(Stack):
                 "codedeploy:RegisterApplicationRevision",
             ],
             resources=[
-                f"arn:aws:codedeploy:{self.region}:{self.account}:application:safeship-api",
-                f"arn:aws:codedeploy:{self.region}:{self.account}:deploymentgroup:safeship-api/safeship-api-{stage}",
+                *(f"arn:aws:codedeploy:{self.region}:{self.account}:{r}" for app in ("api", "notifier") for r in (
+                    f"application:safeship-{app}",
+                    f"deploymentgroup:safeship-{app}/safeship-{app}-{stage}",
+                )),
                 f"arn:aws:codedeploy:{self.region}:{self.account}:deploymentconfig:*",
             ],
         ))
+        # notifier releases: new image, new version; CodeDeploy then moves the alias.
+        deploy_role.add_to_policy(iam.PolicyStatement(
+            actions=[
+                "lambda:UpdateFunctionCode", "lambda:PublishVersion", "lambda:GetFunction",
+                "lambda:GetFunctionConfiguration", "lambda:GetAlias",
+            ],
+            resources=[notifier.function_arn, f"{notifier.function_arn}:*"],
+        ))
+        repos["notifier"].grant_pull(deploy_role)  # Lambda checks the caller can read the image
         # The pipeline's artifacts live in the tooling account's bucket, under its KMS key.
         pipeline_bucket = f"arn:aws:s3:::safeship-pipeline-{tooling_account}-{self.region}"
         deploy_role.add_to_policy(iam.PolicyStatement(
@@ -248,6 +270,66 @@ class AppEnvStack(Stack):
             actions=["ecs:DescribeTaskDefinition", "elasticloadbalancing:DescribeLoadBalancers"],
             resources=["*"],  # no resource-level permissions for these
         ))
+
+    def _notifier(self, name, stage, repo, image_tag, production) -> tuple[lambda_.Function, lambda_.Alias]:
+        """The notifier Lambda function, its live alias and the CodeDeploy group that shifts it."""
+        notifier = lambda_.DockerImageFunction(
+            self, "Notifier", function_name=f"{name}-notifier",
+            # The service image, run by the Lambda runtime interface client instead of uvicorn.
+            # Used only when the environment is created; every release replaces it.
+            code=lambda_.DockerImageCode.from_ecr(
+                repo, tag_or_digest=image_tag, working_directory="/app",
+                entrypoint=["python", "-m", "awslambdaric"], cmd=["app.main.handler"],
+            ),
+            memory_size=256, timeout=Duration.seconds(10), tracing=lambda_.Tracing.ACTIVE,
+            log_group=logs.LogGroup(
+                self, "NotifierLogs", log_group_name=f"/safeship/{stage}/notifier",
+                retention=logs.RetentionDays.TWO_WEEKS, removal_policy=RemovalPolicy.DESTROY,
+            ),
+        )
+        live = lambda_.Alias(self, "NotifierLive", alias_name="live", version=notifier.current_version)
+        errors = cloudwatch.Alarm(
+            self, "NotifierErrors", alarm_name=f"{name}-notifier-errors",
+            metric=live.metric_errors(period=Duration.minutes(1), statistic="Sum"),
+            threshold=1, evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        # Invokes the new version with a test event before any traffic moves to it.
+        hook = lambda_.Function(
+            self, "NotifierPreTraffic", function_name=f"{name}-notifier-pre-traffic",
+            runtime=lambda_.Runtime.PYTHON_3_13, handler="notifier_pre_traffic.handler",
+            code=lambda_.Code.from_asset(str(HOOKS)), timeout=Duration.minutes(1),
+            environment={"FUNCTION_NAME": notifier.function_name},
+            log_group=logs.LogGroup(
+                self, "NotifierPreTrafficLogs", log_group_name=f"/safeship/{stage}/notifier-pre-traffic",
+                retention=logs.RetentionDays.TWO_WEEKS, removal_policy=RemovalPolicy.DESTROY,
+            ),
+        )
+        notifier.grant_invoke(hook)
+        hook.add_to_role_policy(iam.PolicyStatement(
+            actions=["codedeploy:GetDeployment"],
+            resources=[f"arn:aws:codedeploy:{self.region}:{self.account}:deploymentgroup:"
+                       f"safeship-notifier/safeship-notifier-{stage}"],
+        ))
+        codedeploy.LambdaDeploymentGroup(
+            self, "NotifierDeploymentGroup",
+            application=codedeploy.LambdaApplication(
+                self, "NotifierApplication", application_name="safeship-notifier",
+            ),
+            deployment_group_name=f"safeship-notifier-{stage}",
+            alias=live,
+            deployment_config=(
+                codedeploy.LambdaDeploymentConfig.CANARY_10_PERCENT_5_MINUTES if production
+                else codedeploy.LambdaDeploymentConfig.ALL_AT_ONCE
+            ),
+            pre_hook=hook,
+            alarms=[errors],
+            auto_rollback=codedeploy.AutoRollbackConfig(
+                failed_deployment=True, stopped_deployment=True, deployment_in_alarm=True,
+            ),
+        )
+        return notifier, live
 
     def _collector_config(self) -> str:
         return (

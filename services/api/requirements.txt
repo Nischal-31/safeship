@@ -6,3 +6,5 @@ opentelemetry-exporter-otlp-proto-http==1.46.1
 opentelemetry-instrumentation-fastapi==0.67b1
 opentelemetry-sdk-extension-aws==2.1.0
 opentelemetry-instrumentation-httpx==0.67b1
+boto3==1.45.1
+opentelemetry-instrumentation-botocore==0.67b1

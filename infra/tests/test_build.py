@@ -48,3 +48,11 @@ def test_only_deploy_accounts_may_pull():
             ]},
         })]},
     })
+
+
+def test_lambda_in_deploy_accounts_can_pull_the_notifier_image():
+    repos = template().find_resources("AWS::ECR::Repository")
+    notifier = next(r for r in repos.values() if r["Properties"]["RepositoryName"] == "safeship/notifier")
+    statements = notifier["Properties"]["RepositoryPolicyText"]["Statement"]
+    lam = next(s for s in statements if s["Principal"] == {"Service": "lambda.amazonaws.com"})
+    assert "arn:aws:lambda:us-east-1:222222222222:function:safeship-*" in str(lam["Condition"])
