@@ -49,8 +49,11 @@ def test_signatures_are_verified_before_any_deploy():
 
 def test_deploys_assume_the_staging_role():
     for a in stages()[2]["Actions"]:
-        if a["Name"].startswith("Deploy"):
+        if a["Name"] in ("DeployApi", "DeployOrders"):
             assert a["RoleArn"] == "arn:aws:iam::222222222222:role/safeship-pipeline-deploy"
+    notifier = next(a for a in stages()[2]["Actions"] if a["Name"] == "DeployNotifier")
+    assert notifier["ActionTypeId"]["Provider"] == "CodeBuild"
+    assert "222222222222:role/safeship-pipeline-deploy" in notifier["Configuration"]["EnvironmentVariables"]
 
 
 def test_api_uses_codedeploy_blue_green():

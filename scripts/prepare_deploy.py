@@ -4,7 +4,8 @@ Usage: prepare_deploy.py --stage staging --images images.txt --version <sha> --r
 
 out/api/       taskdef.json, appspec.yaml, imageDetail.json  (CodeDeploy blue/green)
 out/orders/    imagedefinitions.json                        (ECS rolling)
-out/notifier/  imagedefinitions.json
+
+notifier is a Lambda function; scripts/deploy_lambda.py releases it from images.txt.
 
 The api task definition is the latest revision of its family (CDK registers a new one
 whenever the stack changes it), read through the environment's read-only role, with the
@@ -80,9 +81,8 @@ def write(out: pathlib.Path, images: dict[str, str], api_taskdef: dict) -> None:
     (api / "taskdef.json").write_text(json.dumps(api_taskdef, indent=2))
     (api / "appspec.yaml").write_text(appspec("api"))
     (api / "imageDetail.json").write_text(json.dumps({"ImageURI": images["api"]}))
-    for svc in ("orders", "notifier"):
-        (out / svc).mkdir(parents=True, exist_ok=True)
-        (out / svc / "imagedefinitions.json").write_text(json.dumps([{"name": svc, "imageUri": images[svc]}]))
+    (out / "orders").mkdir(parents=True, exist_ok=True)
+    (out / "orders" / "imagedefinitions.json").write_text(json.dumps([{"name": "orders", "imageUri": images["orders"]}]))
 
 
 def main() -> None:

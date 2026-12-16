@@ -1,4 +1,7 @@
+import json
+
 import httpx
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
 from app import main
@@ -50,3 +53,31 @@ def test_orders_client_error_passes_through():
 def test_orders_down_returns_502():
     fake_backends(fail=True)
     assert client.get("/orders").status_code == 502
+
+
+def test_notifier_lambda_is_invoked_asynchronously(monkeypatch):
+    fake_backends()
+    invokes = []
+
+    class Lambda:
+        def invoke(self, **kwargs):
+            invokes.append(kwargs)
+
+    monkeypatch.setattr(main, "NOTIFIER_FUNCTION", "arn:aws:lambda:us-east-1:1:function:safeship-notifier:live")
+    monkeypatch.setattr(main, "lambda_client", Lambda())
+    assert client.post("/orders", json={"item": "book", "quantity": 2}).status_code == 201
+    assert invokes[0]["InvocationType"] == "Event"
+    assert invokes[0]["FunctionName"].endswith(":live")
+    assert json.loads(invokes[0]["Payload"]) == ORDER
+
+
+def test_notifier_lambda_failure_does_not_fail_order(monkeypatch):
+    fake_backends()
+
+    class Lambda:
+        def invoke(self, **kwargs):
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "Invoke")
+
+    monkeypatch.setattr(main, "NOTIFIER_FUNCTION", "f")
+    monkeypatch.setattr(main, "lambda_client", Lambda())
+    assert client.post("/orders", json={"item": "book", "quantity": 2}).status_code == 201

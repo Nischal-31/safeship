@@ -62,6 +62,14 @@ class BuildStack(Stack):
             ))
         for account in deploy_accounts:
             data_key.grant_decrypt(iam.AccountPrincipal(account))
+        # notifier also runs as a Lambda function; Lambda pulls its image as a service.
+        self.repositories["notifier"].add_to_resource_policy(iam.PolicyStatement(
+            principals=[iam.ServicePrincipal("lambda.amazonaws.com")],
+            actions=["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
+            conditions={"StringLike": {"aws:sourceARN": [
+                f"arn:aws:lambda:{self.region}:{a}:function:safeship-*" for a in deploy_accounts
+            ]}},
+        ))
 
         # Enhanced scanning: Amazon Inspector scans on push and rescans when new CVEs are published.
         inspector = cr.AwsCustomResource(
