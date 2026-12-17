@@ -156,6 +156,23 @@ make down   # both environments and the pipeline: everything billed by the hour
 
 `make down` keeps what costs nothing idle and is slow to rebuild: the GitHub connection (its GitHub App authorization), the pull request checks, ECR with its images, and the Cosign key, whose signatures stay valid.
 
+## Demo scenarios
+
+Each control can be shown failing on purpose. The `demo/*` branches are never merged: `make release REVISION=<commit>` sends one through the pipeline without touching `master`, and the next `make release` puts `master` back.
+
+| # | Scenario | How to run it | What you see | Time |
+|---|---|---|---|---|
+| 1 | Bad code can't get in | Open PR #5 (`vulnerable-demo`) | The PR check fails with `FAILED: gitleaks semgrep trivy`; GitHub blocks the merge, admins included | 2 min |
+| 2 | A vulnerable image is never signed | `make release REVISION=$(git rev-parse origin/demo/critical-cve)` | Inspector finds CVE-2019-14234 (critical, fix available) in the api image's Django 2.2.0; the gate fails the build before signing; Slack posts the failure | 10 min |
+| 3 | Only signed images deploy | `cosign verify --key awskms:///alias/safeship-cosign --insecure-ignore-tlog=true <image>` on a signed and an unsigned image | The signed one verifies; the unsigned one fails with "no signatures found", the same check that runs before every deploy | 1 min |
+| 4 | A wrong answer stops in staging | `make release REVISION=$(git rev-parse origin/demo/wrong-answer)` | api returns double the quantity on `GET /orders/{id}`; no alarm notices, but the staging integration test fails ("GET /orders/{id} returns it") and production is never offered for approval | 15 min |
+| 5 | A slow release rolls itself back | See [Rollback demo](#rollback-demo) | Staging passes; in production the 10% canary trips the p95 latency alarm and CodeDeploy moves all traffic back in seconds; Slack posts the failure | 15 min |
+| 6 | A broken Lambda version gets no traffic | Release a notifier that answers wrongly | The pre-traffic hook invokes the new version, fails the deployment, and the `live` alias never moves | 10 min |
+| 7 | Every release is traceable | AWS console, one release | Commit, image digest, Inspector findings, SBOM in S3, signature, approval record, CodeDeploy canary and the X-Ray service map | 3 min |
+| 8 | Nothing runs when nobody needs it | `make down`, then `make up` | Every hourly-billed resource goes away and comes back in order; budgets alert at $20 per account | talk |
+
+Scenario 4 leaves the wrong build in staging until the next release: an integration test failure stops the pipeline but does not roll staging back. Production is untouched.
+
 ## Rollback demo
 
 The `demo/slow-api` branch (never merged) is a bad release: every answer is correct but takes 1.5 seconds, so the unit and integration tests pass and only an alarm can stop it.
