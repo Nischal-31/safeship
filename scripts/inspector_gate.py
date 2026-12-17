@@ -2,20 +2,19 @@
 
 Usage: inspector_gate.py <repository> <image-digest>
 
-Waits for ECR enhanced scanning to finish. Any scan state other than a finished scan
-(failed, unsupported, timed out) fails the build too: the gate fails closed.
+Waits for Inspector's first scan of the image to finish, then reads the findings from
+Inspector itself. Any scan state other than a finished scan (inactive, unsupported, timed
+out) fails the build too: the gate fails closed.
 
-"Finished" means ECR reports imageScanCompletedAt. With continuous scanning the status is
-ACTIVE from the moment the image is pushed, before the first scan has run, so the status
-alone is not enough: reading findings then returns a partial list.
+Why Inspector and not ECR's describe_image_scan_findings: ECR's copy lags. It reported
+ACTIVE before the first scan, and later reported a completed scan with an empty list ten
+seconds before the image's 6 fixable criticals showed up. Inspector's coverage marks the
+image scanned (reason SUCCESSFUL, lastScannedAt) only once its findings exist.
 """
 import sys
 import time
 
 import boto3
-
-READY = {"COMPLETE", "ACTIVE"}
-FAILED = {"FAILED", "UNSUPPORTED_IMAGE", "FINDINGS_UNAVAILABLE", "SCAN_ELIGIBILITY_EXPIRED"}
 
 
 def blocking(findings: list[dict]) -> list[dict]:
@@ -23,24 +22,34 @@ def blocking(findings: list[dict]) -> list[dict]:
     return [f for f in findings if f.get("severity") == "CRITICAL" and f.get("fixAvailable") == "YES"]
 
 
-def wait_for_findings(ecr, repo: str, digest: str, timeout: int = 900, poll: int = 15, sleep=time.sleep) -> list[dict]:
+def scan_state(inspector, resource_id: str) -> str:
+    """SCANNED, PENDING, or the reason Inspector gives for not scanning."""
+    covered = inspector.list_coverage(
+        filterCriteria={"resourceId": [{"comparison": "EQUALS", "value": resource_id}]}
+    )["coveredResources"]
+    if not covered:
+        return "PENDING"
+    status = covered[0]["scanStatus"]
+    if status["statusCode"] == "ACTIVE":
+        return "SCANNED" if status["reason"] == "SUCCESSFUL" and covered[0].get("lastScannedAt") else "PENDING"
+    return status["reason"]
+
+
+def wait_for_findings(inspector, resource_id: str, digest: str, timeout: int = 900, poll: int = 15,
+                      sleep=time.sleep) -> list[dict]:
     waited = 0
-    while True:
-        try:
-            pages = list(ecr.get_paginator("describe_image_scan_findings").paginate(
-                repositoryName=repo, imageId={"imageDigest": digest}
-            ))
-            status = pages[0]["imageScanStatus"]["status"]
-        except ecr.exceptions.ScanNotFoundException:
-            status = "PENDING"
-        if status in READY and pages[0].get("imageScanFindings", {}).get("imageScanCompletedAt"):
-            return [f for p in pages for f in p.get("imageScanFindings", {}).get("enhancedFindings", [])]
-        if status in FAILED:
-            raise SystemExit(f"Inspector scan {status} for {repo}@{digest}: failing closed")
+    while (state := scan_state(inspector, resource_id)) != "SCANNED":
+        if state != "PENDING":
+            raise SystemExit(f"Inspector did not scan {resource_id}: {state}: failing closed")
         if waited >= timeout:
-            raise SystemExit(f"Inspector scan still {status} after {timeout}s for {repo}@{digest}: failing closed")
+            raise SystemExit(f"Inspector scan still pending after {timeout}s for {resource_id}: failing closed")
         sleep(poll)
         waited += poll
+    pages = inspector.get_paginator("list_findings").paginate(filterCriteria={
+        "ecrImageHash": [{"comparison": "EQUALS", "value": digest}],
+        "findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
+    })
+    return [f for p in pages for f in p["findings"]]
 
 
 def describe(f: dict) -> str:
@@ -53,7 +62,10 @@ def describe(f: dict) -> str:
 
 
 def main(repo: str, digest: str) -> int:
-    findings = wait_for_findings(boto3.client("ecr"), repo, digest)
+    session = boto3.session.Session()
+    account = session.client("sts").get_caller_identity()["Account"]
+    resource_id = f"arn:aws:ecr:{session.region_name}:{account}:repository/{repo}/{digest}"
+    findings = wait_for_findings(session.client("inspector2"), resource_id, digest)
     counts: dict[str, int] = {}
     for f in findings:
         counts[f.get("severity", "UNKNOWN")] = counts.get(f.get("severity", "UNKNOWN"), 0) + 1
