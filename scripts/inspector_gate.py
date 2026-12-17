@@ -17,6 +17,9 @@ import time
 import boto3
 
 
+PENDING = {"PENDING_INITIAL_SCAN", "SCAN_IN_PROGRESS", "PENDING_REVIVAL_SCAN"}
+
+
 def blocking(findings: list[dict]) -> list[dict]:
     # Only fixable criticals block: unfixed ones would stop every release with nothing to do.
     return [f for f in findings if f.get("severity") == "CRITICAL" and f.get("fixAvailable") == "YES"]
@@ -30,8 +33,11 @@ def scan_state(inspector, resource_id: str) -> str:
     if not covered:
         return "PENDING"
     status = covered[0]["scanStatus"]
-    if status["statusCode"] == "ACTIVE":
-        return "SCANNED" if status["reason"] == "SUCCESSFUL" and covered[0].get("lastScannedAt") else "PENDING"
+    # A new image is INACTIVE/PENDING_INITIAL_SCAN until its first scan, not unscannable.
+    if status["reason"] in PENDING:
+        return "PENDING"
+    if status["statusCode"] == "ACTIVE" and status["reason"] == "SUCCESSFUL":
+        return "SCANNED" if covered[0].get("lastScannedAt") else "PENDING"
     return status["reason"]
 
 

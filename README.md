@@ -66,7 +66,7 @@ The pipeline's Build stage runs [`buildspecs/build.yml`](buildspecs/build.yml) i
 
 1. **Build and push** to ECR as `safeship/<service>:<commit SHA>`. Tags are immutable, and repositories are encrypted with a customer-managed KMS key.
 2. **SBOM:** Syft writes a CycloneDX SBOM, stored with `images.txt` (the pushed digests) under `builds/<commit SHA>/` in a KMS-encrypted, non-public S3 bucket.
-3. **Inspector gate:** ECR enhanced scanning (Amazon Inspector) scans the image; [`scripts/inspector_gate.py`](scripts/inspector_gate.py) fails the build on any CRITICAL finding that has a fix. A failed, unsupported or timed-out scan fails the build too.
+3. **Inspector gate:** ECR enhanced scanning (Amazon Inspector) scans the image; [`scripts/inspector_gate.py`](scripts/inspector_gate.py) fails the build on any CRITICAL finding that has a fix. It waits until Inspector's coverage reports the image scanned, then reads the findings from Inspector itself: ECR's copy of the findings lags behind and once let a vulnerable image through. A failed, unsupported or timed-out scan fails the build too.
 4. **Sign:** Cosign signs the image digest with an ECC P-256 key in KMS (`alias/safeship-cosign`); the private key never leaves KMS. Only images that passed the gate get a signature.
 
 Verify an image by hand (the pipeline does this before every deploy):
@@ -171,6 +171,8 @@ Each control can be shown failing on purpose. The `demo/*` branches are never me
 | 7 | Every release is traceable | AWS console, one release | Commit, image digest, Inspector findings, SBOM in S3, signature, approval record, CodeDeploy canary and the X-Ray service map | 3 min |
 | 8 | Nothing runs when nobody needs it | `make down`, then `make up` | Every hourly-billed resource goes away and comes back in order; budgets alert at $20 per account | talk |
 
+Scenario 4 ran as release `b0c36b30` (commit `69d19a1`): the staging `IntegrationTest` action failed with `FAIL: GET /orders/{id} returns it`, and the release never reached the approval.
+
 Scenario 4 leaves the wrong build in staging until the next release: an integration test failure stops the pipeline but does not roll staging back. Production is untouched.
 
 ## Rollback demo
@@ -244,4 +246,4 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
 - [x] 1.5 Production canary and automatic rollback, notifier Lambda canary, Slack, recorded rollback
-- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down`, threat model, trade-offs and the blog draft done; a full `make down` and `make up` run and the demo video edit left)
+- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down` proven end to end, threat model, trade-offs, demo scenarios and the blog draft done; the demo video edit left)
