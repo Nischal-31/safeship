@@ -9,32 +9,30 @@ def finding(severity, fix):
                 {"name": "pkg", "version": "1.0", "fixedInVersion": "1.1"}]}}
 
 
-class ScanNotFound(Exception):
-    pass
-
-
-class FakeEcr:
-    """Returns the given scan states one call at a time. "ACTIVE-unscanned" is ACTIVE before
-    the first scan has completed (no imageScanCompletedAt)."""
-
-    class exceptions:
-        ScanNotFoundException = ScanNotFound
+class FakeInspector:
+    """Returns the given coverage states one list_coverage call at a time: None is not yet
+    covered, "PENDING_INITIAL_SCAN" is ACTIVE before the first scan, "SUCCESSFUL" is scanned,
+    anything else is INACTIVE with that reason."""
 
     def __init__(self, *states, findings=()):
         self.states, self.findings = list(states), list(findings)
 
+    def list_coverage(self, filterCriteria):
+        state = self.states.pop(0)
+        if state is None:
+            return {"coveredResources": []}
+        code = "ACTIVE" if state in ("SUCCESSFUL", "PENDING_INITIAL_SCAN") else "INACTIVE"
+        resource = {"scanStatus": {"statusCode": code, "reason": state}}
+        if state == "SUCCESSFUL":
+            resource["lastScannedAt"] = "t"
+        return {"coveredResources": [resource]}
+
     def get_paginator(self, _name):
         return self
 
-    def paginate(self, **_kwargs):
-        state = self.states.pop(0)
-        if state is None:
-            raise ScanNotFound()
-        if state == "ACTIVE-unscanned":
-            return [{"imageScanStatus": {"status": "ACTIVE"},
-                     "imageScanFindings": {"enhancedFindings": self.findings[:1]}}]
-        return [{"imageScanStatus": {"status": state},
-                 "imageScanFindings": {"enhancedFindings": self.findings, "imageScanCompletedAt": "t"}}]
+    def paginate(self, filterCriteria):
+        assert filterCriteria["ecrImageHash"][0]["value"] == "d"
+        return [{"findings": self.findings}]
 
 
 def test_only_fixable_criticals_block():
@@ -43,32 +41,40 @@ def test_only_fixable_criticals_block():
     assert gate.blocking(findings) == [findings[0]]
 
 
-def test_waits_until_scan_finishes():
-    ecr = FakeEcr(None, "IN_PROGRESS", "ACTIVE", findings=[finding("HIGH", "YES")])
-    assert gate.wait_for_findings(ecr, "r", "d", sleep=lambda _: None) == [finding("HIGH", "YES")]
-
-
-def test_active_is_not_finished_until_the_first_scan_completes():
-    # Regression: the gate once signed an image with 6 fixable criticals because it read
-    # the partial findings ECR returns while continuous scanning is ACTIVE but unscanned.
+def test_waits_until_inspector_has_scanned_the_image():
+    # Regression: the gate twice signed an image with 6 fixable criticals because it read
+    # ECR's copy of the findings before it caught up with Inspector.
     findings = [finding("HIGH", "YES"), finding("CRITICAL", "YES")]
-    ecr = FakeEcr("ACTIVE-unscanned", "ACTIVE-unscanned", "ACTIVE", findings=findings)
-    assert gate.blocking(gate.wait_for_findings(ecr, "r", "d", sleep=lambda _: None)) == [findings[1]]
+    inspector = FakeInspector(None, "PENDING_INITIAL_SCAN", "SUCCESSFUL", findings=findings)
+    assert gate.blocking(gate.wait_for_findings(inspector, "arn", "d", sleep=lambda _: None)) == [findings[1]]
+    assert inspector.states == []
 
 
-@pytest.mark.parametrize("state", ["FAILED", "UNSUPPORTED_IMAGE", "FINDINGS_UNAVAILABLE"])
-def test_fails_closed_when_scan_fails(state):
+@pytest.mark.parametrize("reason", ["UNSUPPORTED_OS", "SCAN_ELIGIBILITY_EXPIRED", "INTERNAL_ERROR"])
+def test_fails_closed_when_inspector_will_not_scan(reason):
     with pytest.raises(SystemExit):
-        gate.wait_for_findings(FakeEcr(state), "r", "d", sleep=lambda _: None)
+        gate.wait_for_findings(FakeInspector(reason), "arn", "d", sleep=lambda _: None)
 
 
 def test_fails_closed_on_timeout():
     with pytest.raises(SystemExit):
-        gate.wait_for_findings(FakeEcr(*["PENDING"] * 5), "r", "d", timeout=30, poll=15, sleep=lambda _: None)
+        gate.wait_for_findings(FakeInspector(*["PENDING_INITIAL_SCAN"] * 5), "arn", "d",
+                               timeout=30, poll=15, sleep=lambda _: None)
 
 
 def test_main_exit_code(monkeypatch):
-    monkeypatch.setattr(gate.boto3, "client", lambda _name: FakeEcr("COMPLETE", findings=[finding("CRITICAL", "YES")]))
+    class Session:
+        region_name = "us-east-1"
+
+        def __init__(self, findings):
+            self.findings = findings
+
+        def client(self, name):
+            if name == "sts":
+                return type("Sts", (), {"get_caller_identity": lambda _self: {"Account": "1"}})()
+            return FakeInspector("SUCCESSFUL", findings=self.findings)
+
+    monkeypatch.setattr(gate.boto3.session, "Session", lambda: Session([finding("CRITICAL", "YES")]))
     assert gate.main("r", "d") == 1
-    monkeypatch.setattr(gate.boto3, "client", lambda _name: FakeEcr("COMPLETE", findings=[finding("CRITICAL", "NO")]))
+    monkeypatch.setattr(gate.boto3.session, "Session", lambda: Session([finding("CRITICAL", "NO")]))
     assert gate.main("r", "d") == 0
