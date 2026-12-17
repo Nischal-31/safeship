@@ -11,8 +11,8 @@ def finding(severity, fix):
 
 class FakeInspector:
     """Returns the given coverage states one list_coverage call at a time: None is not yet
-    covered, "PENDING_INITIAL_SCAN" is ACTIVE before the first scan, "SUCCESSFUL" is scanned,
-    anything else is INACTIVE with that reason."""
+    covered, "SUCCESSFUL" is ACTIVE and scanned, anything else is INACTIVE with that reason
+    (a new image really is INACTIVE/PENDING_INITIAL_SCAN until its first scan)."""
 
     def __init__(self, *states, findings=()):
         self.states, self.findings = list(states), list(findings)
@@ -21,7 +21,7 @@ class FakeInspector:
         state = self.states.pop(0)
         if state is None:
             return {"coveredResources": []}
-        code = "ACTIVE" if state in ("SUCCESSFUL", "PENDING_INITIAL_SCAN") else "INACTIVE"
+        code = "ACTIVE" if state == "SUCCESSFUL" else "INACTIVE"
         resource = {"scanStatus": {"statusCode": code, "reason": state}}
         if state == "SUCCESSFUL":
             resource["lastScannedAt"] = "t"
@@ -45,7 +45,7 @@ def test_waits_until_inspector_has_scanned_the_image():
     # Regression: the gate twice signed an image with 6 fixable criticals because it read
     # ECR's copy of the findings before it caught up with Inspector.
     findings = [finding("HIGH", "YES"), finding("CRITICAL", "YES")]
-    inspector = FakeInspector(None, "PENDING_INITIAL_SCAN", "SUCCESSFUL", findings=findings)
+    inspector = FakeInspector(None, "PENDING_INITIAL_SCAN", "SCAN_IN_PROGRESS", "SUCCESSFUL", findings=findings)
     assert gate.blocking(gate.wait_for_findings(inspector, "arn", "d", sleep=lambda _: None)) == [findings[1]]
     assert inspector.states == []
 
