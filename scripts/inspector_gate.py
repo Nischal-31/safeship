@@ -4,6 +4,10 @@ Usage: inspector_gate.py <repository> <image-digest>
 
 Waits for ECR enhanced scanning to finish. Any scan state other than a finished scan
 (failed, unsupported, timed out) fails the build too: the gate fails closed.
+
+"Finished" means ECR reports imageScanCompletedAt. With continuous scanning the status is
+ACTIVE from the moment the image is pushed, before the first scan has run, so the status
+alone is not enough: reading findings then returns a partial list.
 """
 import sys
 import time
@@ -29,7 +33,7 @@ def wait_for_findings(ecr, repo: str, digest: str, timeout: int = 900, poll: int
             status = pages[0]["imageScanStatus"]["status"]
         except ecr.exceptions.ScanNotFoundException:
             status = "PENDING"
-        if status in READY:
+        if status in READY and pages[0].get("imageScanFindings", {}).get("imageScanCompletedAt"):
             return [f for p in pages for f in p.get("imageScanFindings", {}).get("enhancedFindings", [])]
         if status in FAILED:
             raise SystemExit(f"Inspector scan {status} for {repo}@{digest}: failing closed")
