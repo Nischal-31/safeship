@@ -171,7 +171,7 @@ Each control can be shown failing on purpose. Step-by-step commands for each are
 | 3 | Only signed images deploy | `cosign verify --key awskms:///alias/safeship-cosign --insecure-ignore-tlog=true <image>` on a signed and an unsigned image | The signed one verifies; the unsigned one fails with "no signatures found", the same check that runs before every deploy | 1 min |
 | 4 | A wrong answer stops in staging | `make release REVISION=$(git rev-parse origin/demo/wrong-answer)` | api returns double the quantity on `GET /orders/{id}`; no alarm notices, but the staging integration test fails ("GET /orders/{id} returns it") and production is never offered for approval | 15 min |
 | 5 | A slow release rolls itself back | See [Rollback demo](#rollback-demo) | Staging passes; in production the 10% canary trips the p95 latency alarm and CodeDeploy moves all traffic back in seconds; Slack posts the failure | 15 min |
-| 6 | A broken Lambda version gets no traffic | Release a notifier that answers wrongly | The pre-traffic hook invokes the new version, fails the deployment, and the `live` alias never moves | 10 min |
+| 6 | A broken Lambda version gets no traffic | `make release REVISION=$(git rev-parse origin/demo/broken-notifier)` | The pre-traffic hook invokes the new version, fails the deployment, and the `live` alias never moves | 10 min |
 | 7 | Every release is traceable | AWS console, one release | Commit, image digest, Inspector findings, SBOM in S3, signature, approval record, CodeDeploy canary and the X-Ray service map | 3 min |
 | 8 | Nothing runs when nobody needs it | `make down`, then `make up` | Every hourly-billed resource goes away and comes back in order; budgets alert at $20 per account | talk |
 
