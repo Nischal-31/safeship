@@ -46,7 +46,8 @@ def main() -> None:
     p.add_argument("--images", required=True, type=build_path)
     p.add_argument("--role-arn", required=True)
     a = p.parse_args()
-    image = parse_images(a.images.read_text())["notifier"]
+    # build_path has already confined --images to the build directories (Sonar S8707).
+    image = parse_images(a.images.read_text())["notifier"]  # NOSONAR
     session = assumed_session(a.role_arn)
     codedeploy = session.client("codedeploy")
     deployment = release(session.client("lambda"), codedeploy, a.stage, image)

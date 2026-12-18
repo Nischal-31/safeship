@@ -106,7 +106,8 @@ def main() -> None:
     for arg in ("--version", "--role-arn"):
         p.add_argument(arg, required=True)
     a = p.parse_args()
-    images = parse_images(a.images.read_text())
+    # build_path has already confined --images and --out to the build directories (Sonar S8707).
+    images = parse_images(a.images.read_text())  # NOSONAR
     ecs = assumed_session(a.role_arn).client("ecs")
     taskdef = task_definition_template(current_task_definition(ecs, a.stage), "api", a.version)
     write(a.out, images, taskdef)

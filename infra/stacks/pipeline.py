@@ -51,7 +51,8 @@ class PipelineStack(Stack):
             self, "ArtifactKey", alias="alias/safeship-pipeline", enable_key_rotation=True,
             removal_policy=RemovalPolicy.DESTROY, pending_window=Duration.days(7),
         )
-        bucket = s3.Bucket(  # NOSONAR(S6252): pipeline artifacts expire after 30 days; a release recreates them
+        # Unversioned on purpose (Sonar S6252): artifacts expire after 30 days and a release recreates them.
+        bucket = s3.Bucket(  # NOSONAR
             self, "Artifacts",
             bucket_name=f"safeship-pipeline-{self.account}-{self.region}",  # deploy roles reference this name
             encryption=s3.BucketEncryption.KMS, encryption_key=key, bucket_key_enabled=True,

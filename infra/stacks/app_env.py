@@ -221,7 +221,8 @@ class AppEnvStack(Stack):
         deploy_role = iam.Role(self, "PipelineDeployRole", role_name=DEPLOY_ROLE, assumed_by=pipeline_principal)
         deploy_role.add_to_policy(iam.PolicyStatement(
             actions=["ecs:RegisterTaskDefinition", "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "ecs:ListTasks"],
-            resources=["*"],  # NOSONAR(S6304): the task-definition actions support no resource-level permissions
+            # The task-definition actions support no resource-level permissions (Sonar S6304).
+            resources=["*"],  # NOSONAR
         ))
         deploy_role.add_to_policy(iam.PolicyStatement(
             actions=["ecs:DescribeServices", "ecs:UpdateService"],

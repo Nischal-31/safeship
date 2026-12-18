@@ -102,7 +102,8 @@ class BuildStack(Stack):
         )
         scanning.node.add_dependency(inspector)
 
-        artifacts = s3.Bucket(  # NOSONAR(S6252): build outputs expire after 90 days; a rebuild recreates them
+        # Unversioned on purpose (Sonar S6252): build outputs expire after 90 days and a rebuild recreates them.
+        artifacts = s3.Bucket(  # NOSONAR
             self, "Artifacts",
             encryption=s3.BucketEncryption.KMS, encryption_key=data_key, bucket_key_enabled=True,
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL, enforce_ssl=True,
