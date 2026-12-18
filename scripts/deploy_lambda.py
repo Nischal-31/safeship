@@ -9,7 +9,7 @@ starts a CodeDeploy deployment that runs the pre-traffic hook and shifts the "li
 import argparse
 import json
 
-from prepare_deploy import assumed_session, parse_images
+from prepare_deploy import STAGES, assumed_session, build_path, parse_images
 
 ALIAS = "live"
 
@@ -42,11 +42,12 @@ def release(lam, codedeploy, stage: str, image: str) -> str | None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    for arg in ("--stage", "--images", "--role-arn"):
-        p.add_argument(arg, required=True)
+    p.add_argument("--stage", required=True, choices=STAGES)
+    p.add_argument("--images", required=True, type=build_path)
+    p.add_argument("--role-arn", required=True)
     a = p.parse_args()
-    with open(a.images) as f:
-        image = parse_images(f.read())["notifier"]
+    # build_path has already confined --images to the build directories (Sonar S8707).
+    image = parse_images(a.images.read_text())["notifier"]  # NOSONAR
     session = assumed_session(a.role_arn)
     codedeploy = session.client("codedeploy")
     deployment = release(session.client("lambda"), codedeploy, a.stage, image)

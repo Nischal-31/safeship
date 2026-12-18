@@ -13,11 +13,13 @@ image replaced by CodeDeploy's placeholder and APP_VERSION set.
 """
 import argparse
 import json
+import os
 import pathlib
 
 import boto3
 
 SERVICES = ("api", "orders", "notifier")
+STAGES = ("staging", "production")
 PORT = 8000
 # Fields of describe-task-definition that register-task-definition accepts.
 REGISTER_FIELDS = {
@@ -25,6 +27,17 @@ REGISTER_FIELDS = {
     "placementConstraints", "requiresCompatibilities", "cpu", "memory", "runtimePlatform",
     "ephemeralStorage", "proxyConfiguration", "pidMode", "ipcMode",
 }
+
+
+def build_path(arg: str) -> pathlib.Path:
+    """argparse type: a path inside the working directory or one of CodeBuild's input
+    directories (CODEBUILD_SRC_DIR*). Refuses anything else, such as ../ or /etc."""
+    path = os.path.realpath(arg)
+    roots = [os.getcwd(), *(v for k, v in os.environ.items() if k.startswith("CODEBUILD_SRC_DIR"))]
+    for root in map(os.path.realpath, roots):
+        if os.path.commonpath((root, path)) == root:
+            return pathlib.Path(path)
+    raise argparse.ArgumentTypeError(f"{arg} is outside the build directories")
 
 
 def parse_images(text: str) -> dict[str, str]:
@@ -87,13 +100,17 @@ def write(out: pathlib.Path, images: dict[str, str], api_taskdef: dict) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    for arg in ("--stage", "--images", "--version", "--role-arn", "--out"):
+    p.add_argument("--stage", required=True, choices=STAGES)
+    p.add_argument("--images", required=True, type=build_path)
+    p.add_argument("--out", required=True, type=build_path)
+    for arg in ("--version", "--role-arn"):
         p.add_argument(arg, required=True)
     a = p.parse_args()
-    images = parse_images(pathlib.Path(a.images).read_text())
+    # build_path has already confined --images and --out to the build directories (Sonar S8707).
+    images = parse_images(a.images.read_text())  # NOSONAR
     ecs = assumed_session(a.role_arn).client("ecs")
     taskdef = task_definition_template(current_task_definition(ecs, a.stage), "api", a.version)
-    write(pathlib.Path(a.out), images, taskdef)
+    write(a.out, images, taskdef)
     print(json.dumps(images, indent=2))
 
 

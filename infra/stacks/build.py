@@ -84,7 +84,8 @@ class BuildStack(Stack):
             policy=cr.AwsCustomResourcePolicy.from_statements([
                 iam.PolicyStatement(actions=["inspector2:Enable", "inspector2:Disable"], resources=["*"]),
                 iam.PolicyStatement(
-                    actions=["iam:CreateServiceLinkedRole"], resources=["*"],
+                    actions=["iam:CreateServiceLinkedRole"],
+                    resources=[f"arn:aws:iam::{self.account}:role/aws-service-role/inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2"],
                     conditions={"StringEquals": {"iam:AWSServiceName": "inspector2.amazonaws.com"}},
                 ),
             ]),
@@ -101,7 +102,8 @@ class BuildStack(Stack):
         )
         scanning.node.add_dependency(inspector)
 
-        artifacts = s3.Bucket(
+        # Unversioned on purpose (Sonar S6252): build outputs expire after 90 days and a rebuild recreates them.
+        artifacts = s3.Bucket(  # NOSONAR
             self, "Artifacts",
             encryption=s3.BucketEncryption.KMS, encryption_key=data_key, bucket_key_enabled=True,
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL, enforce_ssl=True,

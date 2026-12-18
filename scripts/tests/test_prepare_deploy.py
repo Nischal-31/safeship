@@ -1,3 +1,4 @@
+import argparse
 import json
 
 import pytest
@@ -56,3 +57,15 @@ def test_write_produces_codedeploy_and_ecs_inputs(tmp_path):
     assert "<TASK_DEFINITION>" in (tmp_path / "api/appspec.yaml").read_text()
     assert json.loads((tmp_path / "orders/imagedefinitions.json").read_text()) == [
         {"name": "orders", "imageUri": images["orders"]}]
+
+
+def test_build_path_allows_the_build_directories_only(tmp_path, monkeypatch):
+    src, other = tmp_path / "src", tmp_path / "Build"
+    src.mkdir(); other.mkdir()
+    monkeypatch.chdir(src)
+    monkeypatch.setenv("CODEBUILD_SRC_DIR_Build", str(other))
+    assert prep.build_path("out") == src / "out"
+    assert prep.build_path(str(other / "images.txt")) == other / "images.txt"
+    for bad in ("../escape", "/etc/passwd", str(tmp_path / "Builder" / "x")):
+        with pytest.raises(argparse.ArgumentTypeError):
+            prep.build_path(bad)
