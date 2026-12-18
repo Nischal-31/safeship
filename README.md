@@ -11,6 +11,48 @@ A secure, multi-account release pipeline on AWS. Code goes from a tooling accoun
 3. **Deploy (CodeDeploy, cross-account):** blue/green to staging, then manual approval, then a 10% canary in production with alarm-based rollback.
 4. **Tell people (EventBridge):** approvals waiting, failed actions and release results go to Slack.
 
+How the accounts and services fit together:
+
+```mermaid
+flowchart LR
+    dev["Developer"] -->|pull request| gh["GitHub repo"]
+    gh -->|"PR webhook (owner only)"| prc
+    gh -->|"push to master"| pipe
+
+    subgraph tooling["safeship-tooling account"]
+        prc["CodeBuild PR checks<br/>Gitleaks · Semgrep · Trivy<br/>cfn-lint · cfn-guard · pytest"]
+        ca["CodeArtifact<br/>PyPI proxy"]
+        pipe["CodePipeline V2<br/>safeship"]
+        build["CodeBuild<br/>build · scan · SBOM · sign"]
+        ecr[("ECR<br/>immutable tags")]
+        kms["KMS<br/>alias/safeship-cosign"]
+        s3[("S3<br/>SBOMs, artifacts")]
+        eb["EventBridge"]
+        prc --- ca
+        pipe --> build
+        build --> ecr
+        build -->|sign digest| kms
+        build --> s3
+        pipe -.->|events| eb
+    end
+
+    prc -->|commit status| gh
+
+    subgraph staging["safeship-staging account"]
+        stg["SafeshipStaging<br/>ALB · ECS Fargate · Lambda"]
+    end
+
+    subgraph prod["safeship-production account"]
+        prd["SafeshipProduction<br/>ALB · ECS Fargate · Lambda"]
+    end
+
+    pipe -->|"assume safeship-pipeline-deploy<br/>blue/green"| stg
+    pipe -->|"manual approval, then<br/>10% canary"| prd
+    stg -.->|pull signed images| ecr
+    prd -.->|pull signed images| ecr
+    eb -->|API destination| slack["Slack"]
+```
+
 ## Stack
 
 Python FastAPI services · AWS CDK (Python) · CodePipeline V2 · CodeBuild · CodeDeploy · ECS on Fargate · ECR · KMS · CodeArtifact · CloudWatch · X-Ray · EventBridge
@@ -42,6 +84,23 @@ Python FastAPI services · AWS CDK (Python) · CodePipeline V2 · CodeBuild · C
 
 Every pull request runs [`buildspecs/pr-checks.yml`](buildspecs/pr-checks.yml) in CodeBuild in the tooling account, and the result is posted to GitHub as the `AWS CodeBuild us-east-1 (safeship-pr-checks)` status. Branch protection on `master` requires that status, for admins too.
 
+```mermaid
+flowchart LR
+    pr["PR opened or updated<br/>by the repo owner"] --> scans
+    subgraph scans["Every scan runs, even after one fails"]
+        direction TB
+        g["Gitleaks<br/>secrets in history"]
+        s["Semgrep<br/>p/python + policies/semgrep"]
+        t["Trivy fs<br/>HIGH/CRITICAL CVEs"]
+    end
+    scans --> install["pip install<br/>via CodeArtifact only"]
+    install --> iac["cdk synth<br/>cfn-lint · cfn-guard"]
+    iac --> tests["pytest<br/>services, CDK, scripts"]
+    tests --> status{"All passed?"}
+    status -->|yes| ok["Status: success<br/>merge allowed"]
+    status -->|no| fail["FAILED: list of gates<br/>merge blocked, admins too"]
+```
+
 | Gate | Tool | Fails on |
 |---|---|---|
 | Secrets | Gitleaks | Any secret in the branch's commit history |
@@ -68,6 +127,19 @@ The pipeline's Build stage runs [`buildspecs/build.yml`](buildspecs/build.yml) i
 2. **SBOM:** Syft writes a CycloneDX SBOM, stored with `images.txt` (the pushed digests) under `builds/<commit SHA>/` in a KMS-encrypted, non-public S3 bucket.
 3. **Inspector gate:** ECR enhanced scanning (Amazon Inspector) scans the image; [`scripts/inspector_gate.py`](scripts/inspector_gate.py) fails the build on any CRITICAL finding that has a fix. It waits until Inspector's coverage reports the image scanned, then reads the findings from Inspector itself: ECR's copy of the findings lags behind and once let a vulnerable image through. A failed, unsupported or timed-out scan fails the build too.
 4. **Sign:** Cosign signs the image digest with an ECC P-256 key in KMS (`alias/safeship-cosign`); the private key never leaves KMS. Only images that passed the gate get a signature.
+
+```mermaid
+flowchart TD
+    src["Commit on master"] --> iac["make iac<br/>synth · cfn-lint · cfn-guard"]
+    iac --> push["docker build + push<br/>safeship/#lt;service#gt;:#lt;commit SHA#gt;"]
+    push --> sbom["Syft CycloneDX SBOM<br/>to S3 builds/#lt;SHA#gt;/"]
+    sbom --> wait["Wait for Inspector<br/>to finish the first scan"]
+    wait --> gate{"CRITICAL finding<br/>with a fix?"}
+    gate -->|yes| stop["Build fails<br/>image never signed"]
+    gate -->|"scan failed, unsupported<br/>or timed out"| stop
+    gate -->|no| sign["cosign sign digest<br/>KMS key, never leaves KMS"]
+    sign --> out["images.txt<br/>pushed digests"]
+```
 
 Verify an image by hand (the pipeline does this before every deploy):
 
@@ -98,7 +170,60 @@ Trade-offs:
 | Production | Approve | Manual approval in the CodePipeline console; nothing in production changes until a person approves the release |
 | Production | VerifyAndPrepare, Deploy*, IntegrationTest | As in staging, against the production account. `api` and the notifier go out as CodeDeploy canaries: 10% of traffic for five minutes, then the rest |
 
+Where a release goes, and where each gate stops it:
+
+```mermaid
+flowchart TD
+    src["Source<br/>GitHub master"] --> bld["Build<br/>BuildScanSign"]
+
+    subgraph S["Staging stage"]
+        sv["VerifyAndPrepare<br/>cosign verify every image"]
+        sa["DeployApi<br/>CodeDeploy blue/green, all at once"]
+        so["DeployOrders<br/>ECS rolling + circuit breaker"]
+        sn["DeployNotifier<br/>Lambda alias + pre-traffic hook"]
+        si["IntegrationTest<br/>/version, health, order round trip"]
+        sv --> sa & so & sn
+        sa & so & sn --> si
+    end
+
+    subgraph P["Production stage"]
+        pa["Approve<br/>manual, in the console"]
+        pv["VerifyAndPrepare"]
+        pd["DeployApi · DeployOrders · DeployNotifier<br/>api and notifier: 10% canary for 5 minutes"]
+        pi["IntegrationTest"]
+        pa --> pv --> pd --> pi
+    end
+
+    bld --> sv
+    si --> pa
+
+    bld -. "Inspector gate fails" .-> x1["Release stops<br/>nothing deployed"]
+    sv -. "missing or bad signature" .-> x1
+    sn -. "hook gets a wrong answer" .-> x2["Release stops<br/>live alias unchanged"]
+    si -. "test fails" .-> x3["Release stops<br/>production never offered"]
+    pd -. "5xx or p95 alarm" .-> x4["CodeDeploy rollback<br/>traffic back on old tasks"]
+```
+
 Each environment (`SafeshipStaging` in the staging account, `SafeshipProduction` in the production account) is the same CDK stack:
+
+```mermaid
+flowchart LR
+    user["Client"] -->|"HTTP :80"| alb["Public ALB"]
+    alb -->|"blue / green<br/>target groups"| api["api<br/>ECS Fargate task"]
+    api -->|"orders.safeship.local<br/>Cloud Map"| orders["orders<br/>ECS Fargate task, SQLite"]
+    api -->|"async invoke<br/>live alias"| notifier["notifier<br/>Lambda, same signed image"]
+    hook["Pre-traffic hook<br/>Lambda"] -.->|"test order on<br/>new version"| notifier
+
+    api -.-> adot["ADOT collector<br/>sidecar in each task"]
+    orders -.-> adot
+    adot -.-> xray["X-Ray<br/>service map"]
+    notifier -.-> xray
+
+    alb -.-> alarms["CloudWatch alarms<br/>5xx count, p95 latency"]
+    alarms -->|"stop + roll back"| cd["CodeDeploy<br/>deployment group"]
+    cd -->|"shift traffic"| alb
+```
+
 
 - **ECS on Fargate** across two Availability Zones, one task each for `api` and `orders`. `api` is behind a public ALB; `orders` is internal, found through Cloud Map (`orders.safeship.local`), and accepts traffic only from `api`.
 - **notifier on Lambda,** run from the same signed image by the Lambda runtime interface client. `api` invokes its `live` alias asynchronously; its task role may invoke nothing else. A `BeforeAllowTraffic` hook ([`infra/hooks/notifier_pre_traffic.py`](infra/hooks/notifier_pre_traffic.py)) invokes the new version with a test order and fails the deployment unless it answers correctly; an alarm on the alias's errors rolls it back after traffic moves.
@@ -152,6 +277,26 @@ make up     # tooling, then a build, then both environments on those images, the
 make down   # both environments and the pipeline: everything billed by the hour
 ```
 
+```mermaid
+flowchart TD
+    subgraph up["make up"]
+        u1["deploy-tooling PIPELINE_STAGES=<br/>pipeline without environments"]
+        u2["release.py<br/>build and sign first images"]
+        u3["deploy-staging + deploy-production<br/>BOOTSTRAP_TAG = that commit"]
+        u4["deploy-tooling<br/>adds Staging and Production stages"]
+        u5["make release<br/>stops at the production approval"]
+        u1 --> u2 --> u3 --> u4 --> u5
+    end
+    subgraph down["make down"]
+        d1["destroy-production<br/>remove ALB listeners, then destroy"]
+        d2["destroy-staging<br/>remove ALB listeners, then destroy"]
+        d3["destroy SafeshipPipeline"]
+        d1 --> d2 --> d3
+    end
+    keep["Kept: GitHub connection, PR checks,<br/>ECR images, KMS keys, Slack, CDKToolkit"]
+    down -.-> keep
+```
+
 `make up` follows the order the accounts need: the pipeline first without environments (it builds and signs the first images), the environments started on those images (`BOOTSTRAP_TAG`), then the pipeline again with its Staging and Production stages, and a release that stops at the production approval. `make release` starts a release on its own; `make release REVISION=<commit>` releases any pushed commit.
 
 `make down` keeps what costs nothing idle and is slow to rebuild: the GitHub connection (its GitHub App authorization), the pull request checks, ECR with its images, and the Cosign key, whose signatures stay valid.
@@ -190,6 +335,26 @@ make load ENV=production MINUTES=15                            # in a second ter
 ```
 
 In production the canary sends 10% of requests to the slow tasks. That puts the ALB's p95 response time over one second, the `safeship-production-api-p95-latency` alarm fires, and CodeDeploy moves all traffic back to the old tasks before the canary ends. The pipeline's DeployApi action fails, and Slack gets the failure.
+
+```mermaid
+sequenceDiagram
+    actor Op as Operator
+    participant CP as CodePipeline
+    participant CD as CodeDeploy
+    participant ALB as Production ALB
+    participant CW as CloudWatch alarm<br/>p95 latency
+
+    Op->>CP: make release REVISION=demo/slow-api
+    CP->>CP: Build, sign, staging passes
+    Op->>CP: Approve
+    CP->>CD: DeployApi (ECSCanary10Percent5Minutes)
+    CD->>ALB: 10% of traffic to new (slow) tasks
+    ALB-->>CW: p95 response time over 1 s
+    CW->>CD: ALARM
+    CD->>ALB: All traffic back to old tasks
+    CD-->>CP: Deployment rolled back
+    CP-->>Op: DeployApi failed, Slack posts it
+```
 
 Recorded run (16 December 2026, release `d78b029a`, commit `9bfb533`):
 
