@@ -1,0 +1,157 @@
+SAFESHIP RUNBOOK
+================
+
+Exact commands to bring safeship up, run every demo scenario, and take it down again.
+Run everything from the repository root. Region: us-east-1.
+
+Cost rule: staging, production and the pipeline are billed by the hour (Fargate tasks,
+ALBs, NAT). Run "make down" (section 5) as soon as a session ends.
+
+
+0. ONE-TIME PREREQUISITES
+-------------------------
+Tools on PATH: aws (v2), cdk, docker, cosign, cfn-guard, gh, python3, make.
+
+  make venv                                   # .venv with every dev dependency
+  make hooks                                  # gitleaks pre-commit hook
+
+The AWS accounts, IAM Identity Center profiles (safeship-mgmt, safeship-tooling,
+safeship-staging, safeship-prod) and CDK bootstrap already exist. From scratch only:
+
+  make accounts EMAIL_BASE=<you+safeship@example.com>
+  make bootstrap
+
+Slack notifications (optional, once; the webhook stays in Secrets Manager):
+
+  aws secretsmanager create-secret --profile safeship-tooling --name safeship/slack-webhook \
+    --secret-string 'https://hooks.slack.com/services/...'
+  make deploy-notifications
+
+
+1. START OF EVERY SESSION
+-------------------------
+  aws sso login --profile safeship-mgmt       # one login covers all safeship-* profiles
+  AWS_PROFILE=safeship-tooling aws sts get-caller-identity   # must print the tooling account
+
+
+2. LOCAL CHECKS (no AWS cost)
+-----------------------------
+  make test                                   # unit tests: services, CDK app, scripts
+  make scan                                   # gitleaks, semgrep, trivy
+  make iac                                    # cdk synth, cfn-lint, cfn-guard
+  docker compose up --build                   # api on http://localhost:8000 (docs at /docs)
+
+
+3. BRING EVERYTHING UP (starts hourly cost)
+-------------------------------------------
+  make up
+
+What it does, in order: deploys the tooling stacks without environments, builds and signs
+the first images, starts staging and production on those images, adds the Staging and
+Production stages to the pipeline, then starts a release of master that stops at the
+production approval. Approve it in the CodePipeline console (pipeline "safeship").
+
+Release any pushed commit later with:
+
+  make release                                # master
+  make release REVISION=<commit>              # any pushed commit
+
+
+4. DEMO SCENARIOS
+-----------------
+Scenario 1 needs no "make up". Scenarios 2 to 7 need section 3 first.
+The demo/* branches are never merged. After each demo, "make release" puts master back.
+
+Scenario 1 - Bad code can't get in (2 min)
+  gh pr view 5 --web                          # PR from vulnerable-demo, kept as a draft
+  gh pr checks 5
+  To run the checks again:
+    git switch vulnerable-demo && git commit --allow-empty -m "rerun checks" && git push && git switch master
+  Expect: the check fails with "FAILED: gitleaks semgrep trivy"; GitHub blocks the merge.
+  Never merge PR 5.
+
+Scenario 2 - A vulnerable image is never signed (10 min)
+  make release REVISION=$(git rev-parse origin/demo/critical-cve)
+  Expect: Inspector finds CVE-2019-14234 (critical, fix available) in the api image's
+  Django 2.2.0; the gate fails the build before signing; Slack posts the failure.
+
+Scenario 3 - Only signed images deploy (1 min)
+  ACCOUNT=$(aws sts get-caller-identity --profile safeship-tooling --query Account --output text)
+  REPO=$ACCOUNT.dkr.ecr.us-east-1.amazonaws.com/safeship/api
+  aws ecr get-login-password --profile safeship-tooling | docker login --username AWS --password-stdin ${REPO%%/*}
+  TAG=$(git rev-parse origin/master)          # a commit the pipeline built and signed
+  AWS_PROFILE=safeship-tooling cosign verify --key awskms:///alias/safeship-cosign --insecure-ignore-tlog=true $REPO:$TAG
+  Then run the same command on the critical-cve commit from scenario 2:
+  AWS_PROFILE=safeship-tooling cosign verify --key awskms:///alias/safeship-cosign --insecure-ignore-tlog=true \
+    $REPO:$(git rev-parse origin/demo/critical-cve)
+  Expect: the first verifies; the second fails with "no signatures found". The pipeline
+  runs the same check before every deploy.
+
+Scenario 4 - A wrong answer stops in staging (15 min)
+  make release REVISION=$(git rev-parse origin/demo/wrong-answer)
+  Expect: no alarm fires, but the staging IntegrationTest action fails with
+  "FAIL: GET /orders/{id} returns it", and production is never offered for approval.
+  Staging keeps the wrong build until the next release:
+  make release
+
+Scenario 5 - A slow release rolls itself back (15 min)
+  Terminal 1:  make release REVISION=$(git rev-parse origin/demo/slow-api)   # waits for approval
+  Terminal 2:  make load ENV=production MINUTES=15
+  Approve the release in the CodePipeline console.
+  Expect: the 10% canary pushes p95 over 1 s; alarm safeship-production-api-p95-latency
+  fires; CodeDeploy moves all traffic back in seconds; DeployApi fails; Slack posts it.
+  The load script sees no failed request. Afterwards: make release
+
+Scenario 6 - A broken Lambda version gets no traffic (10 min)
+  git switch -c demo/broken-notifier
+  In services/notifier/app/main.py make notify() return {"sent": False, "order_id": event.get("id")}
+  and the two asserts in services/notifier/tests/test_main.py to match, so the build still passes.
+  git commit -am "demo: notifier answers wrongly" && git push -u origin demo/broken-notifier
+  make release REVISION=$(git rev-parse HEAD)
+  git switch master
+  Expect: the pre-traffic hook invokes the new version, gets the wrong answer, fails the
+  CodeDeploy deployment, and the "live" alias never moves. Afterwards: make release
+
+Scenario 7 - Every release is traceable (3 min)
+  In the AWS console (tooling account), for one release, show: the commit in CodePipeline,
+  the image digest in ECR, the Inspector findings, the SBOM in the build artifacts bucket,
+  the Cosign signature, the approval record, the CodeDeploy canary, and the X-Ray service map
+  (staging or production account).
+
+Scenario 8 - Nothing runs when nobody needs it (talk)
+  make down, then make up (sections 5 and 3). Budgets alert at $20 per account.
+
+
+5. TAKE EVERYTHING DOWN (stops hourly cost)
+-------------------------------------------
+  make down
+
+Destroys SafeshipProduction, SafeshipStaging and SafeshipPipeline. Every Lambda log group
+those stacks own is deleted with them.
+
+Kept on purpose (about $2.30 a month in total):
+  - SafeshipGithubConnection   GitHub App authorization, slow to redo
+  - SafeshipPrChecks           PR checks keep working (scenario 1)
+  - SafeshipBuild              ECR repos with the images, and the KMS keys:
+                               alias/safeship-cosign (signatures stay verifiable) and
+                               alias/safeship-data (about $1 a month each)
+  - SafeshipNotifications      Slack, no idle cost
+  - CDKToolkit in each account bootstrap
+
+
+6. CHECK THAT NOTHING IS LEFT RUNNING
+-------------------------------------
+  for p in safeship-tooling safeship-staging safeship-prod; do
+    echo "== $p"
+    AWS_PROFILE=$p aws cloudformation list-stacks \
+      --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE DELETE_FAILED \
+      --query 'StackSummaries[].StackName' --output text
+  done
+
+Expected after make down:
+  tooling:  SafeshipNotifications SafeshipBuild SafeshipPrChecks SafeshipGithubConnection CDKToolkit
+  staging:  CDKToolkit
+  prod:     CDKToolkit
+
+Any SafeshipStaging, SafeshipProduction or SafeshipPipeline still listed means hourly cost:
+run "make down" again. A stack in DELETE_FAILED needs a look in the CloudFormation console.

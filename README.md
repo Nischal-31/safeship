@@ -156,9 +156,13 @@ make down   # both environments and the pipeline: everything billed by the hour
 
 `make down` keeps what costs nothing idle and is slow to rebuild: the GitHub connection (its GitHub App authorization), the pull request checks, ECR with its images, and the Cosign key, whose signatures stay valid.
 
+Every Lambda function, including the ones CDK adds for custom resources, logs to a log group that keeps 14 days and is deleted with its stack, so `make down` leaves no log groups behind.
+
+[RUNBOOK.txt](RUNBOOK.txt) has the exact commands for a whole session: login, local checks, `make up`, every demo scenario step by step, `make down`, and the check that nothing billed by the hour is left.
+
 ## Demo scenarios
 
-Each control can be shown failing on purpose. The `demo/*` branches are never merged: `make release REVISION=<commit>` sends one through the pipeline without touching `master`, and the next `make release` puts `master` back.
+Each control can be shown failing on purpose. Step-by-step commands for each are in [RUNBOOK.txt](RUNBOOK.txt). The `demo/*` branches are never merged: `make release REVISION=<commit>` sends one through the pipeline without touching `master`, and the next `make release` puts `master` back.
 
 | # | Scenario | How to run it | What you see | Time |
 |---|---|---|---|---|

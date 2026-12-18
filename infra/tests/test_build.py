@@ -2,6 +2,7 @@ import aws_cdk as cdk
 from aws_cdk.assertions import Match, Template
 
 from stacks.build import BuildStack
+from stacks.log_retention import LambdaLogRetention
 
 
 
@@ -56,3 +57,19 @@ def test_lambda_in_deploy_accounts_can_pull_the_notifier_image():
     statements = notifier["Properties"]["RepositoryPolicyText"]["Statement"]
     lam = next(s for s in statements if s["Principal"] == {"Service": "lambda.amazonaws.com"})
     assert "arn:aws:lambda:us-east-1:222222222222:function:safeship-*" in str(lam["Condition"])
+
+
+def test_every_lambda_logs_to_a_log_group_that_expires_and_is_deleted_with_the_stack():
+    stack = BuildStack(
+        cdk.App(), "Test", env=cdk.Environment(account="111111111111", region="us-east-1"),
+        deploy_accounts=["222222222222", "333333333333"],
+    )
+    cdk.Aspects.of(stack).add(LambdaLogRetention())
+    t = Template.from_stack(stack)
+    functions = t.find_resources("AWS::Lambda::Function")
+    assert functions
+    groups = t.find_resources("AWS::Logs::LogGroup")
+    for name, fn in functions.items():
+        ref = fn["Properties"]["LoggingConfig"]["LogGroup"]["Ref"]
+        assert groups[ref]["Properties"]["RetentionInDays"] == 14, name
+        assert groups[ref]["DeletionPolicy"] == "Delete", name

@@ -5,6 +5,7 @@ import aws_cdk as cdk
 from stacks.app_env import AppEnvStack
 from stacks.build import BuildStack
 from stacks.github_connection import GithubConnectionStack
+from stacks.log_retention import LambdaLogRetention
 from stacks.notifications import NotificationsStack
 from stacks.pipeline import PipelineStack
 from stacks.pr_checks import PrChecksStack
@@ -59,4 +60,5 @@ for stage, account in environments.items():
         tooling_account=tooling_account,
         bootstrap_image_tag=ctx("bootstrapImageTag"),
     )
+cdk.Aspects.of(app).add(LambdaLogRetention())
 app.synth()
