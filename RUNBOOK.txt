@@ -4,8 +4,95 @@ SAFESHIP RUNBOOK
 Exact commands to bring safeship up, run every demo scenario, and take it down again.
 Run everything from the repository root. Region: us-east-1.
 
-Cost rule: staging, production and the pipeline are billed by the hour (Fargate tasks,
-ALBs, NAT). Run "make down" (section 5) as soon as a session ends.
+Cost rule: staging, production and the pipeline are billed by the hour (Fargate tasks
+and ALBs). Run "make down" (section 5) as soon as a session ends.
+
+
+DIAGRAMS
+--------
+(The README has the same flows as rendered diagrams.)
+
+A. Accounts and flow
+
+  Developer --PR--> GitHub --webhook (owner's PRs only)--> CodeBuild PR checks --status--> GitHub
+                      |
+                      | push to master
+                      v
+  +---------------------------- safeship-tooling ----------------------------+
+  |  CodePipeline "safeship"                                                 |
+  |     |                                                                    |
+  |     v                                                                    |
+  |  CodeBuild: build -> ECR (immutable) -> SBOM to S3 -> Inspector gate     |
+  |             -> cosign sign (KMS alias/safeship-cosign)                   |
+  |                                                                          |
+  |  EventBridge --API destination--> Slack                                  |
+  +------------------+-------------------------------------+-----------------+
+                     | assume safeship-pipeline-deploy     | approval, then canary
+                     v                                     v
+         +---- safeship-staging ----+          +---- safeship-production ----+
+         |  ALB, ECS Fargate,       |          |  ALB, ECS Fargate,          |
+         |  Lambda notifier         |          |  Lambda notifier            |
+         +--------------------------+          +-----------------------------+
+               both pull signed images from the tooling account's ECR
+
+B. Release pipeline and where each gate stops a release
+
+  Source (master)
+     |
+  Build: make iac -> build/push -> SBOM -> Inspector gate -> sign
+     |                                        |
+     |                                        +-- fixable CRITICAL --> STOP, never signed   [scenario 2]
+     v
+  STAGING
+     VerifyAndPrepare (cosign verify) -------- unsigned image -----> STOP    [scenario 3 runs this check by hand]
+        |
+        +--> DeployApi       (blue/green, all at once)
+        +--> DeployOrders    (ECS rolling + circuit breaker)
+        +--> DeployNotifier  (pre-traffic hook) -- wrong answer --> STOP, alias unchanged   [scenario 6]
+        |
+     IntegrationTest -------------------------- test fails -------> STOP, prod not offered  [scenario 4]
+     |
+  PRODUCTION
+     Approve (manual, CodePipeline console)
+        |
+     VerifyAndPrepare -> Deploy* (api, notifier: 10% canary, 5 min)
+        |                    |
+        |                    +-- 5xx or p95 alarm --> CodeDeploy rollback               [scenario 5]
+     IntegrationTest
+        |
+     DONE: Slack posts "release ended: SUCCEEDED"
+
+C. Runtime in each environment
+
+  Client --:80--> ALB --blue/green--> api (Fargate) --Cloud Map--> orders (Fargate, SQLite)
+                   |                   |
+                   |                   +--async invoke "live" alias--> notifier (Lambda)
+                   |
+                   +--> CloudWatch alarms (5xx, p95) --> CodeDeploy stops and rolls back
+
+  Every task has an ADOT sidecar that sends traces to X-Ray.
+
+D. Canary rollback (scenario 5)
+
+  operator          CodePipeline       CodeDeploy          ALB                alarm (p95)
+     | release slow-api  |                  |                 |                     |
+     |------------------>| build, staging   |                 |                     |
+     | approve           |                  |                 |                     |
+     |------------------>| DeployApi ------>| 10% to new ---->|                     |
+     |                   |                  |                 |-- p95 > 1 s ------->|
+     |                   |                  |<---------------------------- ALARM ---|
+     |                   |                  | 100% to old --->|                     |
+     |<-- failed, Slack -|<-- rolled back --|                 |                     |
+
+E. make up / make down
+
+  make up:    deploy-tooling (no stages) -> build + sign first images
+              -> deploy-staging + deploy-production (on those images)
+              -> deploy-tooling (adds stages) -> make release (waits at approval)
+
+  make down:  destroy-production -> destroy-staging -> destroy SafeshipPipeline
+              (each environment: remove ALB listeners first, then destroy)
+              kept: GitHub connection, PR checks, ECR, KMS keys, Slack, CDKToolkit
 
 
 0. ONE-TIME PREREQUISITES
