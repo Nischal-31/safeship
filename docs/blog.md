@@ -1,6 +1,6 @@
 # Shipping safely across three AWS accounts: what the controls caught
 
-*Draft. Project 1 of a three-part DevSecOps portfolio. Code: github.com/Nischal-31/safeship.*
+*18 December 2026. Project 1 of a three-part DevSecOps portfolio. Code: [github.com/Nischal-31/safeship](https://github.com/Nischal-31/safeship).*
 
 The goal of safeship was simple to state: a change should reach production only after it has passed every security gate, and a bad release should undo itself without anyone watching. The app is deliberately small, three Python services, so the work is in the pipeline around it.
 

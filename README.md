@@ -24,7 +24,7 @@ Python FastAPI services · AWS CDK (Python) · CodePipeline V2 · CodeBuild · C
 | `infra/` | AWS CDK app (Python): GitHub connection, pull request checks, build and sign, the release pipeline, and the staging environment |
 | `policies/` | Custom Semgrep rules and cfn-guard rules, each with tests |
 | `buildspecs/` | CodeBuild buildspec files |
-| `docs/` | Write-up: [the blog post draft](docs/blog.md) |
+| `docs/` | Write-up: [the blog post](docs/blog.md) |
 | `scripts/` | Account setup, the image build script, the Inspector gate, and the pipeline's deploy, integration test and teardown helpers |
 
 ## Accounts
@@ -250,4 +250,4 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
 - [x] 1.5 Production canary and automatic rollback, notifier Lambda canary, Slack, recorded rollback
-- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down` proven end to end, threat model, trade-offs, demo scenarios and the blog draft done; the demo video edit left)
+- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down` proven end to end, threat model, trade-offs, demo scenarios, runbook and the blog post done; the demo video edit left)
