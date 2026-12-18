@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager, closing
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-DB_PATH = os.getenv("DB_PATH", "/tmp/orders.db")
+# The container root is read-only; /tmp is a volume private to the task.
+DB_PATH = os.getenv("DB_PATH", "/tmp/orders.db")  # NOSONAR(S5443)
 
 
 class OrderIn(BaseModel):

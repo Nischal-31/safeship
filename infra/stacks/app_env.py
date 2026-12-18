@@ -81,8 +81,8 @@ class AppEnvStack(Stack):
         ]
         blue, green = target_groups
         # CodeDeploy shifts the production listener to the new task set; it can be tested on 8080 first.
-        prod_listener = alb.add_listener("Prod", port=80, default_target_groups=[blue])
-        test_listener = alb.add_listener("Test", port=8080, default_target_groups=[green], open=not production)
+        prod_listener = alb.add_listener("Prod", port=80, default_target_groups=[blue])  # NOSONAR(S5332): no domain, so no certificate; README trade-off
+        test_listener = alb.add_listener("Test", port=8080, default_target_groups=[green], open=not production)  # NOSONAR(S5332): as above
 
         repos = {
             svc: ecr.Repository.from_repository_attributes(
@@ -112,7 +112,7 @@ class AppEnvStack(Stack):
             }
             if svc == "api":
                 environment |= {
-                    "ORDERS_URL": f"http://orders.safeship.local:{PORT}",
+                    "ORDERS_URL": f"http://orders.safeship.local:{PORT}",  # NOSONAR(S5332): private Cloud Map name, only api may connect
                     "NOTIFIER_FUNCTION": notifier_live.function_arn,
                 }
             container = task.add_container(
@@ -128,7 +128,8 @@ class AppEnvStack(Stack):
                     f"import urllib.request; urllib.request.urlopen('http://localhost:{PORT}/health')",
                 ]),
             )
-            container.add_mount_points(ecs.MountPoint(container_path="/tmp", source_volume="tmp", read_only=False))
+            # NOSONAR(S5443) below: the root filesystem is read-only; this task-private volume is the only writable path.
+            container.add_mount_points(ecs.MountPoint(container_path="/tmp", source_volume="tmp", read_only=False))  # NOSONAR
             # Tracing is best effort: the app keeps serving if the collector stops. It listens
             # on the task's loopback only, so nothing outside the task can send it spans.
             task.add_container(
@@ -220,7 +221,7 @@ class AppEnvStack(Stack):
         deploy_role = iam.Role(self, "PipelineDeployRole", role_name=DEPLOY_ROLE, assumed_by=pipeline_principal)
         deploy_role.add_to_policy(iam.PolicyStatement(
             actions=["ecs:RegisterTaskDefinition", "ecs:DescribeTaskDefinition", "ecs:DescribeTasks", "ecs:ListTasks"],
-            resources=["*"],  # these ECS actions do not support resource-level permissions
+            resources=["*"],  # NOSONAR(S6304): the task-definition actions support no resource-level permissions
         ))
         deploy_role.add_to_policy(iam.PolicyStatement(
             actions=["ecs:DescribeServices", "ecs:UpdateService"],
