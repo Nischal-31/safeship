@@ -103,14 +103,10 @@ Scenario 5 - A slow release rolls itself back (15 min)
   The load script sees no failed request. Afterwards: make release
 
 Scenario 6 - A broken Lambda version gets no traffic (10 min)
-  git switch -c demo/broken-notifier
-  In services/notifier/app/main.py make notify() return {"sent": False, "order_id": event.get("id")}
-  and the two asserts in services/notifier/tests/test_main.py to match, so the build still passes.
-  git commit -am "demo: notifier answers wrongly" && git push -u origin demo/broken-notifier
-  make release REVISION=$(git rev-parse HEAD)
-  git switch master
-  Expect: the pre-traffic hook invokes the new version, gets the wrong answer, fails the
-  CodeDeploy deployment, and the "live" alias never moves. Afterwards: make release
+  make release REVISION=$(git rev-parse origin/demo/broken-notifier)
+  Expect: the notifier answers {"sent": false}; in staging the pre-traffic hook invokes the
+  new version, fails the CodeDeploy deployment, and the "live" alias never moves. The
+  DeployNotifier action fails, so production is never offered. Afterwards: make release
 
 Scenario 7 - Every release is traceable (3 min)
   In the AWS console (tooling account), for one release, show: the commit in CodePipeline,
