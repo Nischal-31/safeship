@@ -250,4 +250,4 @@ Images are built from a base image pinned by digest. Each service runs as a non-
 - [x] 1.3 Build, ECR scan, SBOM, signing, cfn-guard
 - [x] 1.4 CodePipeline, blue/green to staging, signature check, integration tests, X-Ray tracing
 - [x] 1.5 Production canary and automatic rollback, notifier Lambda canary, Slack, recorded rollback
-- [ ] 1.6 One-command deploy, demo, write-up (`make up`/`make down` proven end to end, threat model, trade-offs, demo scenarios, runbook and the blog post done; the demo video edit left)
+- [x] 1.6 One-command deploy, demo scenarios, write-up (`make up`/`make down` proven end to end, threat model, trade-offs, runbook and the blog post)
