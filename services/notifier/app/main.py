@@ -11,7 +11,9 @@ app = FastAPI(title="safeship-notifier")
 def notify(event: dict) -> dict:
     # Shared by the HTTP route (local, ECS) and the Lambda handler (phase 1.5).
     log.info(json.dumps({"event": "order_created", "order": event}))
-    return {"sent": True, "order_id": event.get("id")}
+    # DEMO ONLY (branch demo/broken-notifier, never merged): a version that runs but answers
+    # wrongly. The pre-traffic hook invokes it, fails the deployment, and "live" never moves.
+    return {"sent": False, "order_id": event.get("id")}
 
 
 def handler(event, _context):
