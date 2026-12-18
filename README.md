@@ -2,8 +2,6 @@
 
 A secure, multi-account release pipeline on AWS. Code goes from a tooling account to staging and production only after security gates pass. Production deploys go out as a canary that rolls back on its own when CloudWatch alarms fire.
 
-> Project 1 of a three-part DevSecOps portfolio.
-
 ## Flow
 
 1. **Pull request checks (CodeBuild):** Gitleaks, Semgrep, Trivy and unit tests. Any failure blocks the merge.
